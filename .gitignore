@@ -1,0 +1,6 @@
+# Build output (installers go on the GitHub Releases page, not in the repository)
+build/
+dist/
+*.exe
+*.pdb
+*.partial
