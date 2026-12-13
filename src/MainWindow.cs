@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -15,14 +15,20 @@ namespace DiskRadar
 {
     public sealed class MainWindow : Window
     {
-        public static readonly Brush Green = Theme.Make("#FF3DD68C");
-        public static readonly Brush Amber = Theme.Make("#FFF5C26B");
-        public static readonly Brush Red = Theme.Make("#FFFF6B6B");
-        public static readonly Brush Purple = Theme.Make("#FFA78BFA");
-        public static readonly Brush Track = Theme.Make("#FF2C2C33");
+        public static readonly Brush Green = Theme.Green;
+        public static readonly Brush Amber = Theme.Amber;
+        public static readonly Brush Red = Theme.Red;
+        public static readonly Brush Purple = Theme.Purple;
+        public static readonly Brush Track = Theme.Track;
 
-        private readonly WrapPanel _drives = new WrapPanel();
-        private readonly TextBlock _crumb = new TextBlock();
+        /// <summary>Opens the app's settings window (set by the tray app).</summary>
+        public static Action OpenSettings;
+
+        private readonly StackPanel _navDrives = new StackPanel();
+        private readonly TextBlock _title = new TextBlock();
+        private readonly TextBlock _subtitle = new TextBlock();
+        private readonly WrapPanel _crumbs = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _crumb = new TextBlock();   // plain path, kept for status messages while scanning
         private readonly TextBlock _status = new TextBlock();
         private readonly TextBlock _info = new TextBlock();
         private readonly ProgressBar _progress = new ProgressBar();
@@ -31,6 +37,7 @@ namespace DiskRadar
         private readonly WrapPanel _actionBar = new WrapPanel();
         private readonly Dictionary<string, Button> _tabButtons = new Dictionary<string, Button>();
         private readonly Button _btnUp, _btnCancel, _btnRescan, _btnPick;
+        private readonly FrameworkElement _work, _empty;
         private readonly DispatcherTimer _tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
 
         private ScanResult _result;
@@ -43,74 +50,162 @@ namespace DiskRadar
         private FootageMover _mover;
         private bool _closeWhenIdle;
 
-        private static readonly string[] Tabs = { "Folders", "Largest files", "File types", "Insta360" };
+        private static readonly string[] Tabs = { "Folders", "Largest files", "File types" };
+
+        // File types: the type whose files are listed (null = the list of types)
+        private string _typeFilter;
+        // Clean up pages: "temp", "bin" or "downloads" (null = the scan views)
+        private string _page;
+        private object _pageData;
+        private bool _pageLoading;
+        private readonly StackPanel _navCloud = new StackPanel();
+        private readonly TextBlock _navCloudHead = new TextBlock();
+        private readonly Dictionary<string, Button> _navPages = new Dictionary<string, Button>();
+        private FrameworkElement _crumbBar;
 
         public MainWindow(string startPath)
         {
             Title = "Disk Space Radar";
-            Width = 1140; Height = 780; MinWidth = 860; MinHeight = 560;
-            Background = Theme.WindowBg;
+            // Fit the screen: never taller or wider than the work area, so the title bar is always reachable.
+            var wa = SystemParameters.WorkArea;
+            Width = Math.Min(1180, wa.Width * 0.94); Height = Math.Min(800, wa.Height * 0.94);
+            MinWidth = Math.Min(900, Width); MinHeight = Math.Min(560, Height);
             Foreground = Theme.Text;
             FontFamily = Theme.UiFont;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Theme.ApplyChrome(this);
 
-            var root = new Grid { Margin = new Thickness(24, 18, 24, 0) };
-            for (int i = 0; i < 6; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var shell = new Grid();
+            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            // 0. Header
-            var header = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
-            header.Children.Add(T("Disk Space Radar", 22, Theme.Text, true));
-            header.Children.Add(T("See what fills your drives, and free space safely. Click a drive to scan it.", 13, Theme.TextMuted, false));
-            Add(root, header, 0);
+            // ---- Left: navigation (drives, scan a folder, settings) on the window backdrop
+            var nav = new DockPanel { Margin = new Thickness(10, 8, 10, 10) };
+            var navBottom = new StackPanel();
+            DockPanel.SetDock(navBottom, Dock.Bottom);
+            navBottom.Children.Add(NavItem("", "Settings", () => { if (OpenSettings != null) OpenSettings(); }));
+            nav.Children.Add(navBottom);
 
-            // 1. Drive cards
-            Add(root, _drives, 1);
+            var navTop = new StackPanel();
+            var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 4, 0, 18) };
+            var logo = AppIcon(22);
+            if (logo != null) { logo.Margin = new Thickness(0, 0, 10, 0); brand.Children.Add(logo); }
+            var brandText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            brandText.Children.Add(T(AppInfo.Name, 14, Theme.Text, true));
+            var by = new Button
+            {
+                Content = "by " + AppInfo.Author, Style = Theme.S("Ghost"), Foreground = Theme.TextFaint, FontSize = 11,
+                Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Left, Cursor = Cursors.Hand,
+                ToolTip = AppInfo.AuthorUrl
+            };
+            by.Click += (s, e) => AppInfo.Open(AppInfo.RepoUrl);
+            brandText.Children.Add(by);
+            brand.Children.Add(brandText);
+            navTop.Children.Add(brand);
+            var dh = T("DRIVES", 11, Theme.TextFaint, true);
+            dh.Margin = new Thickness(12, 0, 0, 6);
+            navTop.Children.Add(dh);
+            navTop.Children.Add(_navDrives);
+            _btnPick = NavItem("", "Scan a folder…", () => PickFolder());
+            navTop.Children.Add(_btnPick);
+            _navCloudHead.Text = "CLOUD DRIVES"; _navCloudHead.FontSize = 11; _navCloudHead.Foreground = Theme.TextFaint; _navCloudHead.FontWeight = FontWeights.SemiBold;
+            _navCloudHead.Margin = new Thickness(12, 16, 0, 6);
+            navTop.Children.Add(_navCloudHead);
+            navTop.Children.Add(_navCloud);
+            var ch = T("CLEAN UP", 11, Theme.TextFaint, true);
+            ch.Margin = new Thickness(12, 16, 0, 6);
+            navTop.Children.Add(ch);
+            foreach (var p in new[] { new[] { "temp", "\uE7C3", "Temporary files" }, new[] { "bin", "\uE74D", "Recycle Bin" }, new[] { "downloads", "\uE896", "Old downloads" } })
+            {
+                string id = p[0];
+                var b = NavItem(p[1], p[2], () => OpenPage(id));
+                _navPages[id] = b;
+                navTop.Children.Add(b);
+            }
+            var navScroll = new ScrollViewer { Content = navTop, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            nav.Children.Add(navScroll);
+            shell.Children.Add(nav);
 
-            // 2. Toolbar: Up, current path, scan buttons
-            var bar = new DockPanel { Margin = new Thickness(0, 4, 0, 10) };
-            _btnUp = IconBtn("", "Up one folder (Backspace)", (s, e) => GoUp());
-            _btnRescan = IconBtn("", "Scan again", (s, e) => { if (_scanRoot != null) StartScan(_scanRoot); });
-            _btnPick = Btn("Scan a folder...", "Subtle", (s, e) => PickFolder());
-            DockPanel.SetDock(_btnUp, Dock.Left);
-            DockPanel.SetDock(_btnPick, Dock.Right);
+            // ---- Right: the content layer (rounded top-left corner, like Windows 11 Settings)
+            var layer = new Border
+            {
+                Background = Theme.LayerBg, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1, 1, 0, 0),
+                CornerRadius = new CornerRadius(8, 0, 0, 0)
+            };
+            Grid.SetColumn(layer, 1);
+            shell.Children.Add(layer);
+
+            var root = new Grid { Margin = new Thickness(32, 24, 28, 0) };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                       // 0 title
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });  // 1 work area / empty state
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                       // 2 status
+            layer.Child = root;
+
+            // 0. Title + scan again
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
+            _btnRescan = Btn("Scan again", "Subtle", (s, e) => { if (_page != null) OpenPage(_page); else if (_scanRoot != null) StartScan(_scanRoot); });
+            _btnRescan.Content = IconText("", "Scan again");
+            _btnRescan.VerticalAlignment = VerticalAlignment.Top;
             DockPanel.SetDock(_btnRescan, Dock.Right);
-            bar.Children.Add(_btnUp);
-            bar.Children.Add(_btnPick);
-            bar.Children.Add(_btnRescan);
-            _crumb.FontSize = 14; _crumb.Foreground = Theme.Text; _crumb.VerticalAlignment = VerticalAlignment.Center;
-            _crumb.Margin = new Thickness(6, 0, 12, 0); _crumb.TextTrimming = TextTrimming.CharacterEllipsis;
-            bar.Children.Add(_crumb);
-            Add(root, bar, 2);
+            head.Children.Add(_btnRescan);
+            var titles = new StackPanel();
+            _title.FontFamily = Theme.DisplayFont; _title.FontSize = 28; _title.FontWeight = FontWeights.SemiBold; _title.Foreground = Theme.Text;
+            _title.TextTrimming = TextTrimming.CharacterEllipsis;
+            _subtitle.FontSize = 13; _subtitle.Foreground = Theme.TextMuted; _subtitle.Margin = new Thickness(0, 2, 0, 0);
+            _subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            titles.Children.Add(_title);
+            titles.Children.Add(_subtitle);
+            head.Children.Add(titles);
+            Grid.SetRow(head, 0); root.Children.Add(head);
 
-            // 3. Tabs
+            // 1a. Work area: breadcrumb, tabs, info card, list card
+            var work = new Grid();
+            for (int i = 0; i < 3; i++) work.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            work.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+            _btnUp = IconBtn("", "Up one folder (Backspace)", (s, e) => GoUp());
+            _btnUp.Margin = new Thickness(-6, 0, 4, 0);
+            DockPanel.SetDock(_btnUp, Dock.Left);
+            bar.Children.Add(_btnUp);
+            bar.Children.Add(_crumbs);
+            Add(work, bar, 0);
+            _crumbBar = bar;
+
             foreach (var t in Tabs)
             {
                 string name = t;
-                var b = Btn(name, "Chip", (s, e) => { _tab = name; Render(); });
+                var b = TabButton(name);
+                b.Click += (s, e) => { _tab = name; _typeFilter = null; Render(); };
                 _tabButtons[name] = b;
                 _tabBar.Children.Add(b);
             }
-            _tabBar.Margin = new Thickness(0, 0, 0, 10);
-            Add(root, _tabBar, 3);
+            _tabBar.Margin = new Thickness(-4, 0, 0, 12);
+            Add(work, _tabBar, 1);
 
-            // 4. Info card with context-specific actions
-            var infoCard = new Border { Background = Theme.CardBg, CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 8) };
+            var infoCard = Card(new Thickness(16, 12, 16, 12));
+            infoCard.Margin = new Thickness(0, 0, 0, 12);
+            var infoRow = new DockPanel();
+            var infoIcon = new TextBlock { Text = "", FontFamily = Theme.IconFont, FontSize = 16, Foreground = Theme.Accent, Margin = new Thickness(0, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
+            DockPanel.SetDock(infoIcon, Dock.Left);
+            infoRow.Children.Add(infoIcon);
             var infoStack = new StackPanel();
-            _info.TextWrapping = TextWrapping.Wrap; _info.FontSize = 12.5; _info.Foreground = Theme.TextMuted; _info.LineHeight = 19;
+            _info.TextWrapping = TextWrapping.Wrap; _info.FontSize = 13; _info.Foreground = Theme.TextMuted; _info.LineHeight = 20;
             infoStack.Children.Add(_info);
             _actionBar.Margin = new Thickness(0, 4, 0, 0);
             infoStack.Children.Add(_actionBar);
-            infoCard.Child = infoStack;
-            Add(root, infoCard, 4);
+            infoRow.Children.Add(infoStack);
+            infoCard.Child = infoRow;
+            Add(work, infoCard, 2);
 
-            // 5. Column header
+            var listCard = Card(new Thickness(0, 8, 0, 4));
+            var listGrid = new Grid();
+            listGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            listGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             var cols = Row(null, "Name", null, -1, -1, null, null);
-            cols.Opacity = 0.7; cols.IsHitTestVisible = false;
-            Add(root, cols, 5);
-
-            // 6. List
+            cols.IsHitTestVisible = false;
+            cols.Margin = new Thickness(10, 0, 16, 6);
+            listGrid.Children.Add(cols);
             _list.MouseDoubleClick += (s, e) => OpenSelected();
             _list.KeyDown += (s, e) =>
             {
@@ -118,28 +213,49 @@ namespace DiskRadar
                 else if (e.Key == Key.Back) { GoUp(); e.Handled = true; }
                 else if (e.Key == Key.Delete) { RecycleSelected(); e.Handled = true; }
             };
+            _list.SelectionMode = SelectionMode.Extended;   // Ctrl / Shift to pick several files
             _list.ContextMenu = new ContextMenu();
             _list.ContextMenuOpening += (s, e) => { if (!BuildContextMenu()) e.Handled = true; };
             VirtualizingPanel.SetIsVirtualizing(_list, true);
-            Add(root, _list, 6);
+            Grid.SetRow(_list, 1); listGrid.Children.Add(_list);
+            listCard.Child = listGrid;
+            Add(work, listCard, 3);
+            _work = work;
+            Grid.SetRow(work, 1); root.Children.Add(work);
 
-            // 7. Status bar
-            var foot = new DockPanel { Margin = new Thickness(0, 8, 0, 12) };
+            // 1b. Empty state, shown before the first scan
+            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 60) };
+            var big = AppIcon(96);
+            if (big != null) { big.HorizontalAlignment = HorizontalAlignment.Center; big.Margin = new Thickness(0, 0, 0, 20); empty.Children.Add(big); }
+            var e1 = T("Pick a drive to see what is using its space", 20, Theme.Text, true);
+            e1.FontFamily = Theme.DisplayFont; e1.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.Children.Add(e1);
+            var e2 = T("Choose a drive on the left, or scan a single folder. Nothing is changed or deleted unless you ask.", 13, Theme.TextMuted, false);
+            e2.HorizontalAlignment = HorizontalAlignment.Center; e2.Margin = new Thickness(0, 6, 0, 18);
+            empty.Children.Add(e2);
+            var pick = Btn("Scan a folder…", "Primary", (s, e) => PickFolder());
+            pick.HorizontalAlignment = HorizontalAlignment.Center; pick.Padding = new Thickness(18, 8, 18, 8);
+            empty.Children.Add(pick);
+            _empty = empty;
+            Grid.SetRow(empty, 1); root.Children.Add(empty);
+
+            // 2. Status bar
+            var foot = new DockPanel { Margin = new Thickness(0, 10, 0, 14) };
             _btnCancel = Btn("Stop", "Subtle", (s, e) => CancelWork());
             _btnCancel.Visibility = Visibility.Collapsed;
-            _progress.Width = 180; _progress.Height = 4; _progress.Margin = new Thickness(12, 0, 12, 0);
+            _progress.Width = 180; _progress.Height = 3; _progress.Margin = new Thickness(12, 0, 12, 0);
             _progress.Foreground = Theme.Accent; _progress.Background = Track; _progress.BorderThickness = new Thickness(0);
             _progress.Visibility = Visibility.Collapsed;
             DockPanel.SetDock(_btnCancel, Dock.Right);
             DockPanel.SetDock(_progress, Dock.Right);
             foot.Children.Add(_btnCancel);
             foot.Children.Add(_progress);
-            _status.Foreground = Theme.TextMuted; _status.FontSize = 12.5; _status.VerticalAlignment = VerticalAlignment.Center;
+            _status.Foreground = Theme.TextMuted; _status.FontSize = 12; _status.VerticalAlignment = VerticalAlignment.Center;
             _status.TextTrimming = TextTrimming.CharacterEllipsis;
             foot.Children.Add(_status);
-            Add(root, foot, 7);
+            Grid.SetRow(foot, 2); root.Children.Add(foot);
 
-            Content = root;
+            Content = shell;
             _tick.Tick += (s, e) => OnTick();
             Closing += OnClosing;
             Loaded += (s, e) =>
@@ -150,49 +266,224 @@ namespace DiskRadar
             };
         }
 
-        // ------------------------------------------------------------------ drives
+        // ------------------------------------------------------------------ drives (left navigation)
 
         private void LoadDrives()
         {
-            _drives.Children.Clear();
+            _navDrives.Children.Clear();
+            _navCloud.Children.Clear();
             foreach (var d in DriveInfo.GetDrives())
             {
                 try
                 {
-                    if (!d.IsReady || (d.DriveType != DriveType.Fixed && d.DriveType != DriveType.Removable)) continue;
+                    if (!d.IsReady || (d.DriveType != DriveType.Fixed && d.DriveType != DriveType.Removable && d.DriveType != DriveType.Network)) continue;
+                    // Internal and external drives go under "Drives"; virtual drives such as Google Drive under "Cloud drives".
+                    bool cloud = d.DriveType == DriveType.Network || !Metrics.IsRealVolume(d);
                     long total = d.TotalSize, free = d.TotalFreeSpace;
                     if (total <= 0) continue;
                     double freePct = 100.0 * free / total;
-                    Brush c = freePct < 10 ? Red : freePct < 20 ? Amber : Green;
+                    Brush c = freePct < 10 ? Red : freePct < 20 ? Amber : Theme.Accent;
                     string state = freePct < 10 ? "Almost full" : freePct < 20 ? "Getting full" : "Healthy";
-
-                    var card = new Border
-                    {
-                        Background = Theme.CardBg, CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 12, 16, 14),
-                        Margin = new Thickness(0, 0, 12, 12), Width = 300, Cursor = Cursors.Hand, ToolTip = "Click to scan " + d.Name
-                    };
-                    var sp = new StackPanel();
-                    var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-                    var pill = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, 8, 2), Background = Track, VerticalAlignment = VerticalAlignment.Center };
-                    pill.Child = T(state, 11.5, c, true);
-                    DockPanel.SetDock(pill, Dock.Right);
-                    head.Children.Add(pill);
-                    string label = string.IsNullOrEmpty(d.VolumeLabel) ? (d.DriveType == DriveType.Removable ? "USB drive" : "Local disk") : d.VolumeLabel;
-                    var name = T(d.Name.TrimEnd('\\') + "   " + label, 15, Theme.Text, true);
-                    name.TextTrimming = TextTrimming.CharacterEllipsis;
-                    head.Children.Add(name);
-                    sp.Children.Add(head);
-                    sp.Children.Add(Bar(1.0 - (double)free / total, c, 8));
-                    var line = T(string.Format("{0} free of {1}   ·   {2:0}% free", Fmt(free), Fmt(total), freePct), 12.5, Theme.TextMuted, false);
-                    line.Margin = new Thickness(0, 8, 0, 0);
-                    sp.Children.Add(line);
-                    card.Child = sp;
                     string rootPath = d.RootDirectory.FullName;
-                    card.MouseLeftButtonUp += (s, e) => StartScan(rootPath);
-                    _drives.Children.Add(card);
+                    bool removable = !cloud && (d.DriveType == DriveType.Removable || !Metrics.IsLocalDisk(d));
+                    string label = DriveLabel(d, cloud);
+
+                    var g = new Grid { Margin = new Thickness(12, 8, 12, 9) };
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var icon = new TextBlock { Text = removable ? "" : "", FontFamily = Theme.IconFont, FontSize = 16, Foreground = Theme.TextMuted, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+                    g.Children.Add(icon);
+                    var sp = new StackPanel();
+                    var name = new TextBlock { FontSize = 13, Foreground = Theme.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+                    name.Inlines.Add(new System.Windows.Documents.Run(d.Name.TrimEnd('\\') + "  ") { FontWeight = FontWeights.SemiBold });
+                    name.Inlines.Add(new System.Windows.Documents.Run(label) { Foreground = Theme.TextMuted });
+                    sp.Children.Add(name);
+                    var bar = Bar(1.0 - (double)free / total, c, 4);
+                    bar.Margin = new Thickness(0, 7, 0, 5);
+                    sp.Children.Add(bar);
+                    sp.Children.Add(T(Fmt(free) + " free of " + Fmt(total), 11.5, Theme.TextFaint, false));
+                    Grid.SetColumn(sp, 1); g.Children.Add(sp);
+
+                    var item = new Button { Style = Theme.S("Nav"), Content = g, Tag = rootPath, ToolTip = state + " · " + Math.Round(freePct) + "% free · click to scan" };
+                    item.Click += (s, e) => { _page = null; StartScan(rootPath); };
+                    if (cloud)
+                    {
+                        icon.Text = "\uE753";   // cloud
+                        item.ToolTip = "Cloud drive · files kept online-only use no space on this PC · click to scan";
+                        _navCloud.Children.Add(item);
+                    }
+                    else
+                    {
+                        if (removable) item.ToolTip = "External drive · " + item.ToolTip;
+                        _navDrives.Children.Add(item);
+                    }
                 }
                 catch { }
             }
+            _navCloudHead.Visibility = _navCloud.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkSelectedDrive();
+        }
+
+        /// <summary>Shows the selection pill on the drive or clean-up page being looked at.</summary>
+        private void MarkSelectedDrive()
+        {
+            string root = _scanRoot == null || _page != null ? null : Path.GetPathRoot(_scanRoot);
+            var all = _navDrives.Children.OfType<Button>().Concat(_navCloud.Children.OfType<Button>()).Concat(_navPages.Values);
+            foreach (Button b in all)
+            {
+                bool on = b.Tag is string
+                    ? root != null && string.Equals((string)b.Tag, root, StringComparison.OrdinalIgnoreCase)
+                      && string.Equals(_scanRoot.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                    : _page != null && _navPages.ContainsKey(_page) && _navPages[_page] == b;
+                b.Background = on ? Theme.CardHover : Brushes.Transparent;
+                var g = b.Content as Grid;
+                if (g == null) continue;   // clean-up items: the highlight is enough
+                var pill = g.Children.OfType<Border>().FirstOrDefault(x => "pill".Equals(x.Tag));
+                if (pill == null)
+                {
+                    pill = new Border { Width = 3, Height = 18, CornerRadius = new CornerRadius(1.5), Background = Theme.Accent, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-12, 0, 0, 0), Tag = "pill" };
+                    g.Children.Add(pill);
+                }
+                pill.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+            }
+        }
+
+        private static string DriveLabel(DriveInfo d, bool cloud = false)
+        {
+            string label = "";
+            try { label = Settings.HideLabels ? "" : d.VolumeLabel; } catch { }
+            if (!string.IsNullOrEmpty(label)) return label;
+            if (cloud) return "Cloud drive";
+            return d.DriveType == DriveType.Removable || !Metrics.IsLocalDisk(d) ? "External drive" : "Local Disk";
+        }
+
+        /// <summary>Title for a scanned place: the drive's name for a drive, the folder's name for a folder.</summary>
+        private static string PlaceTitle(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(path);
+                if (string.Equals(path.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    return root.TrimEnd('\\') + "  " + DriveLabel(new DriveInfo(root));
+                return Path.GetFileName(path.TrimEnd('\\'));
+            }
+            catch { return path; }
+        }
+
+        private void RenderHeader()
+        {
+            if (_page != null) { RenderPageHeader(); return; }
+            if (_scanRoot == null)
+            {
+                _title.Text = "Welcome";
+                _subtitle.Text = "See what fills your drives, and free up space safely.";
+                return;
+            }
+            _title.Text = PlaceTitle(_scanRoot);
+            try
+            {
+                string root = Path.GetPathRoot(_scanRoot);
+                var d = new DriveInfo(root);
+                long used = d.TotalSize - d.TotalFreeSpace;
+                bool isDrive = string.Equals(_scanRoot.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+                _subtitle.Text = (isDrive ? "" : "Folder on " + root.TrimEnd('\\') + "   ·   ") + "Drive: " + Fmt(used) + " used   ·   " + Fmt(d.TotalFreeSpace) + " free of " + Fmt(d.TotalSize) +
+                                 (_result != null ? "   ·   this scan: " + Fmt(_result.Root.Size) : "");
+            }
+            catch { _subtitle.Text = _scanRoot; }
+        }
+
+        /// <summary>Clickable path from the scanned place down to the folder being shown.</summary>
+        private void RenderCrumbs()
+        {
+            _crumbs.Children.Clear();
+            if (_result == null || _page != null) return;
+            var chain = new List<DirNode>();
+            for (var n = _tab == "Folders" ? _current : _result.Root; n != null; n = n.Parent) chain.Insert(0, n);
+            bool typed = _tab == "File types" && _typeFilter != null;
+            for (int i = 0; i < chain.Count; i++)
+            {
+                var node = chain[i];
+                bool last = i == chain.Count - 1 && !typed;
+                string text = i == 0 ? node.FullPath.TrimEnd('\\') : node.Name;
+                if (i > 0)
+                    _crumbs.Children.Add(new TextBlock { Text = "", FontFamily = Theme.IconFont, FontSize = 10, Foreground = Theme.TextFaint, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 1, 2, 0) });
+                var b = new Button { Style = Theme.S("Ghost"), Padding = new Thickness(6, 4, 6, 4), FontSize = 14 };
+                b.Content = new TextBlock { Text = text, FontWeight = last ? FontWeights.SemiBold : FontWeights.Normal, Foreground = last ? Theme.Text : Theme.TextMuted, MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis };
+                if (last) b.IsHitTestVisible = false;
+                else if (typed) b.Click += (s, e) => GoUp();
+                else b.Click += (s, e) => { _tab = "Folders"; _current = node; Render(); };
+                _crumbs.Children.Add(b);
+            }
+            if (typed)
+            {
+                _crumbs.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = Theme.IconFont, FontSize = 10, Foreground = Theme.TextFaint, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 1, 2, 0) });
+                _crumbs.Children.Add(new TextBlock { Text = _typeFilter, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 4, 6, 4) });
+            }
+        }
+
+        private Button NavItem(string glyph, string text, Action click)
+        {
+            var b = new Button { Style = Theme.S("Nav") };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(12, 9, 12, 9) };
+            sp.Children.Add(new TextBlock { Text = glyph, FontFamily = Theme.IconFont, FontSize = 16, Foreground = Theme.TextMuted, Width = 30, VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(new TextBlock { Text = text, FontSize = 13, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center });
+            b.Content = sp;
+            b.Click += (s, e) => click();
+            return b;
+        }
+
+        private static FrameworkElement IconText(string glyph, string text)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock { Text = glyph, FontFamily = Theme.IconFont, FontSize = 13, Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+            return sp;
+        }
+
+        /// <summary>A tab in the Windows 11 selector-bar style: text with an accent underline when selected.</summary>
+        private static Button TabButton(string text)
+        {
+            var b = new Button { Style = Theme.S("Ghost"), Padding = new Thickness(10, 6, 10, 0), Margin = new Thickness(0, 0, 4, 0) };
+            var g = new Grid();
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.Children.Add(new TextBlock { Text = text, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center });
+            var line = new Border { Height = 3, Width = 16, CornerRadius = new CornerRadius(1.5), Background = Theme.Accent, Margin = new Thickness(0, 6, 0, 2), HorizontalAlignment = HorizontalAlignment.Center };
+            Grid.SetRow(line, 1); g.Children.Add(line);
+            b.Content = g;
+            return b;
+        }
+
+        private static void SetTab(Button b, bool on)
+        {
+            var g = (Grid)b.Content;
+            var t = (TextBlock)g.Children[0];
+            t.Foreground = on ? Theme.Text : Theme.TextMuted;
+            t.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            g.Children[1].Visibility = on ? Visibility.Visible : Visibility.Hidden;
+        }
+
+        private static Border Card(Thickness padding)
+        {
+            return new Border { Background = Theme.CardBg, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = padding };
+        }
+
+        /// <summary>The app's own icon, drawn from the exe at the given size (DIPs).</summary>
+        private static Image AppIcon(int size)
+        {
+            try
+            {
+                var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("DiskRadar.ico");
+                if (s == null) return null;
+                var dec = new System.Windows.Media.Imaging.IconBitmapDecoder(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                int want = (int)(size * 2);   // enough pixels for high-DPI screens
+                var frames = dec.Frames.OrderBy(f => f.PixelWidth).ToList();
+                var src = frames.FirstOrDefault(f => f.PixelWidth >= want) ?? frames.Last();
+                var img = new Image { Source = src, Width = size, Height = size };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                return img;
+            }
+            catch { return null; }
         }
 
         // ------------------------------------------------------------------ scanning
@@ -206,11 +497,19 @@ namespace DiskRadar
             }
         }
 
+        /// <summary>Scans a folder or drive asked for from outside (widget, tray, Explorer menu). Ignored while busy.</summary>
+        public void ScanPath(string root)
+        {
+            if (IsBusy) { _status.Text = "Finish or stop the current task first, then scan " + root; return; }
+            StartScan(root);
+        }
+
         private void StartScan(string root)
         {
             if (IsBusy) return;
             if (!Directory.Exists(root)) { _status.Text = "That folder no longer exists: " + root; return; }
             _scanRoot = Scanner.NormalizeRoot(root);
+            _page = null; _pageData = null; _typeFilter = null;
             _scanning = true;
             _cts = new CancellationTokenSource();
             _scanner = new Scanner();
@@ -219,6 +518,7 @@ namespace DiskRadar
             string scanPath = _scanRoot;
             _result = null; _current = null;
             _crumb.Text = scanPath;
+            Render();
             _list.Items.Clear();
             _actionBar.Children.Clear();
             _info.Text = "Scanning " + scanPath + " ... this takes a few seconds to a minute on a full drive.";
@@ -242,7 +542,7 @@ namespace DiskRadar
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
-        private bool IsBusy { get { return _scanning || (_mover != null && _mover.Running); } }
+        private bool IsBusy { get { return _scanning || _pageLoading || (_mover != null && _mover.Running); } }
 
         private void CancelWork()
         {
@@ -259,7 +559,9 @@ namespace DiskRadar
             _btnCancel.IsEnabled = true;
             _btnRescan.IsEnabled = !busy;
             _btnPick.IsEnabled = !busy;
-            _drives.IsEnabled = !busy;
+            _navDrives.IsEnabled = !busy;
+            _navCloud.IsEnabled = !busy;
+            foreach (var b in _navPages.Values) b.IsEnabled = !busy;
             _actionBar.IsEnabled = !busy;
             if (busy) _tick.Start(); else _tick.Stop();
         }
@@ -275,7 +577,7 @@ namespace DiskRadar
                 _progress.IsIndeterminate = false;
                 _progress.Maximum = Math.Max(1, _mover.TotalBytes);
                 _progress.Value = _mover.DoneBytes;
-                _status.Text = string.Format("Moving footage...  {0} of {1}   ·   file {2} of {3}: {4}",
+                _status.Text = string.Format("Moving files...  {0} of {1}   ·   file {2} of {3}: {4}",
                     Fmt(_mover.DoneBytes), Fmt(_mover.TotalBytes), _mover.FileIndex, _mover.FileTotal, _mover.CurrentName);
             }
         }
@@ -284,42 +586,46 @@ namespace DiskRadar
         {
             if (_mover != null && _mover.Running)
             {
-                var ans = MessageBox.Show(this, "Footage is still being moved.\n\nStop safely and close? The file being copied right now is cleaned up; files already moved stay moved, and nothing is lost.",
+                var ans = MessageBox.Show(this, "Files are still being moved.\n\nStop safely and close? The file being copied right now is cleaned up; files already moved stay moved, and nothing is lost.",
                                           "Disk Space Radar", MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 e.Cancel = true;
                 if (ans == MessageBoxResult.Yes) { _closeWhenIdle = true; CancelWork(); }
             }
-            else if (_scanning && _cts != null) _cts.Cancel();
+            else if ((_scanning || _pageLoading) && _cts != null) _cts.Cancel();
         }
 
         // ------------------------------------------------------------------ rendering
 
         private void Render()
         {
-            foreach (var kv in _tabButtons)
-            {
-                bool on = kv.Key == _tab;
-                kv.Value.Background = on ? Theme.AccentSoft : Brushes.Transparent;
-                kv.Value.Foreground = on ? Theme.Text : Theme.TextMuted;
-            }
+            foreach (var kv in _tabButtons) SetTab(kv.Value, kv.Key == _tab && _page == null);
+            bool started = _scanRoot != null || _page != null;
+            _work.Visibility = started ? Visibility.Visible : Visibility.Collapsed;
+            _empty.Visibility = started ? Visibility.Collapsed : Visibility.Visible;
+            _tabBar.Visibility = _page == null ? Visibility.Visible : Visibility.Collapsed;
+            _crumbBar.Visibility = _page == null ? Visibility.Visible : Visibility.Collapsed;
+            _btnRescan.Visibility = started ? Visibility.Visible : Visibility.Collapsed;
+            RenderHeader();
+            RenderCrumbs();
+            MarkSelectedDrive();
             _list.Items.Clear();
             _actionBar.Children.Clear();
-            _btnUp.IsEnabled = _result != null && _tab == "Folders" && _current != null && _current.Parent != null;
-            _btnRescan.IsEnabled = _scanRoot != null && !IsBusy;
+            _btnUp.IsEnabled = _result != null && _page == null &&
+                               ((_tab == "Folders" && _current != null && _current.Parent != null) || (_tab == "File types" && _typeFilter != null));
+            _btnRescan.IsEnabled = started && !IsBusy;
 
+            if (_page != null) { RenderPage(); return; }
             if (_result == null)
             {
-                if (!IsBusy) _info.Text = "Click a drive above to see what is using its space, or use \"Scan a folder...\" for one folder. Nothing is changed or deleted unless you ask.";
+                if (!IsBusy) _info.Text = "Click a drive on the left to see what is using its space, or use \"Scan a folder...\" for one folder. Nothing is changed or deleted unless you ask.";
                 return;
             }
-            _crumb.Text = _tab == "Folders" ? _current.FullPath : _result.Root.FullPath;
 
             switch (_tab)
             {
                 case "Folders": RenderFolders(); break;
                 case "Largest files": RenderLargest(); break;
-                case "File types": RenderTypes(); break;
-                case "Insta360": RenderInsta(); break;
+                case "File types": if (_typeFilter != null) RenderTypeFiles(); else RenderTypes(); break;
             }
             if (_list.Items.Count > 0) _list.ScrollIntoView(_list.Items[0]);
         }
@@ -327,8 +633,8 @@ namespace DiskRadar
         private void RenderFolders()
         {
             var node = _current;
-            _info.Text = string.Format("{0}  uses  {1}  in {2:N0} files.   Double-click a folder to look inside  ·  Backspace goes up  ·  right-click for Open, Copy path or Recycle.",
-                                       node.FullPath, Fmt(node.Size), node.FileCount);
+            _info.Text = string.Format("{0} uses {1} in {2:N0} files.   Double-click a folder to look inside  ·  Backspace goes up  ·  right-click for Open, Copy path or Recycle.",
+                                       node.Parent == null ? "This folder" : "“" + node.Name + "”", Fmt(node.Size), node.FileCount);
             double parent = Math.Max(1, node.Size);
             var rows = new List<KeyValuePair<long, FrameworkElement>>();
             foreach (var c in node.Children)
@@ -346,8 +652,9 @@ namespace DiskRadar
 
         private void RenderLargest()
         {
-            _info.Text = string.Format("The {0} biggest files in {1}. Old installers, videos and disk images are usually the quickest wins. Right-click a file to open its folder or send it to the Recycle Bin.",
+            _info.Text = string.Format("The {0} biggest files in {1}. Old installers, videos and disk images are usually the quickest wins. Select files (Ctrl or Shift to pick several), then move them or send them to the Recycle Bin.",
                                        _result.Largest.Count, _result.Root.FullPath);
+            if (_result.Largest.Count > 0) AddFileActions();
             double max = _result.Largest.Count > 0 ? Math.Max(1, _result.Largest[0].Size) : 1;
             foreach (var f in _result.Largest)
                 _list.Items.Add(Row(Glyph(f.Ext), f.Name, f.Folder + "   ·   " + f.Modified.ToString("d MMM yyyy"), f.Size, f.Size / max, Purple, f));
@@ -357,44 +664,201 @@ namespace DiskRadar
         private void RenderTypes()
         {
             long sum = _result.Categories.Sum(c => c.Size);
-            _info.Text = string.Format("What kind of files use the {0} in {1}.", Fmt(sum), _result.Root.FullPath);
+            _info.Text = string.Format("What kind of files use the {0} in {1}. Click a type to see its biggest files and decide what to keep.", Fmt(sum), _result.Root.FullPath);
             double total = Math.Max(1, sum);
             foreach (var c in _result.Categories)
-                _list.Items.Add(Row(CategoryGlyph(c.Name), c.Name, Files(c.Count), c.Size, c.Size / total, CategoryBrush(c.Name), null));
+            {
+                var cat = c;
+                var row = Row(CategoryGlyph(c.Name), c.Name, Files(c.Count) + "   ·   click to see them", c.Size, c.Size / total, CategoryBrush(c.Name), c);
+                row.Cursor = Cursors.Hand;
+                row.MouseLeftButtonUp += (s, e) => { if (Keyboard.Modifiers == ModifierKeys.None) ShowType(cat.Name); };
+                _list.Items.Add(row);
+            }
         }
 
-        private void RenderInsta()
-        {
-            var raw = _result.Insta.Where(f => f.Ext == ".insv" || f.Ext == ".insp").ToList();
-            var prev = _result.Insta.Where(f => f.Ext == ".lrv").ToList();
-            if (_result.Insta.Count == 0)
-            {
-                _info.Text = "No Insta360 files (.insv, .insp, .lrv) were found in " + _result.Root.FullPath + ". Scan the drive that holds your camera footage.";
-                return;
-            }
-            long rawSize = raw.Sum(f => f.Size), prevSize = prev.Sum(f => f.Size);
-            _info.Text = string.Format(
-                "Raw 360 footage and photos (.insv / .insp): {0} in {1:N0} files.     Low-res preview copies (.lrv): {2} in {3:N0} files.\n" +
-                "Raw files are your full-quality originals: once your videos are exported, keeping them on an external drive frees the most space. " +
-                ".lrv files are small preview copies the camera makes, mainly for quick playback in the phone app.",
-                Fmt(rawSize), raw.Count, Fmt(prevSize), prev.Count);
+        private void ShowType(string name) { _tab = "File types"; _typeFilter = name; Render(); }
 
-            if (raw.Count > 0)
+        /// <summary>The biggest files of one type, ready to keep, move or recycle.</summary>
+        private void RenderTypeFiles()
+        {
+            List<FileEntry> files;
+            if (!_result.ByType.TryGetValue(_typeFilter, out files)) files = new List<FileEntry>();
+            var cat = _result.Categories.FirstOrDefault(c => c.Name == _typeFilter);
+            long count = cat != null ? cat.Count : files.Count, size = cat != null ? cat.Size : files.Sum(f => f.Size);
+            _info.Text = string.Format("{0}: {1} in {2}.{3} Select files (Ctrl or Shift to pick several), then move them to another drive or send them to the Recycle Bin. Double-click shows a file in File Explorer.",
+                                       _typeFilter, Fmt(size), Files(count), count > files.Count ? string.Format(" Showing the {0:N0} biggest.", files.Count) : "");
+            if (files.Count > 0) AddFileActions();
+            double max = files.Count > 0 ? Math.Max(1, files[0].Size) : 1;
+            var brush = CategoryBrush(_typeFilter);
+            if (brush == Theme.TextMuted) brush = Purple;
+            foreach (var f in files)
+                _list.Items.Add(Row(Glyph(f.Ext), f.Name, f.Folder + "   ·   " + f.Modified.ToString("d MMM yyyy"), f.Size, f.Size / max, brush, f));
+            if (_list.Items.Count == 0) _list.Items.Add(Empty("No files of this type."));
+        }
+
+        private void AddFileActions()
+        {
+            var mv = Btn("Move selected to another drive…", "Subtle", (s, e) => MoveSelected());
+            mv.Margin = new Thickness(0, 8, 8, 0);
+            _actionBar.Children.Add(mv);
+            var rc = Btn("Send selected to Recycle Bin…", "Subtle", (s, e) => RecycleSelected());
+            rc.Margin = new Thickness(0, 8, 8, 0);
+            _actionBar.Children.Add(rc);
+        }
+
+        // ------------------------------------------------------------------ clean up pages
+
+        private void OpenPage(string page, string doneMessage = null)
+        {
+            if (IsBusy) return;
+            _page = page; _pageData = null; _pageLoading = true;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            Render();
+            SetBusyUi(true, true);
+            _status.Text = page == "bin" ? "Checking the Recycle Bin…" : page == "temp" ? "Measuring temporary files…" : "Looking through Downloads…";
+            Task.Factory.StartNew<object>(() =>
             {
-                var mv = Btn("Move raw footage to another drive...", "Primary", (s, e) => MoveRawFootage());
-                mv.Margin = new Thickness(0, 6, 8, 0);
-                _actionBar.Children.Add(mv);
-            }
-            if (prev.Count > 0)
+                if (page == "temp") return Cleanup.ReadTemp(token);
+                if (page == "bin") return Cleanup.ReadRecycleBin();
+                long seen;
+                return Cleanup.OldDownloads(token, out seen);
+            }, TaskCreationOptions.LongRunning).ContinueWith(t =>
             {
-                var rc = Btn(string.Format("Send .lrv previews to Recycle Bin ({0})", Fmt(prevSize)), "Subtle", (s, e) => RecyclePreviews());
-                rc.Margin = new Thickness(0, 6, 8, 0);
-                _actionBar.Children.Add(rc);
+                _pageLoading = false;
+                SetBusyUi(false, false);
+                if (_closeWhenIdle) { Close(); return; }
+                if (_page != page) return;
+                _pageData = t.IsFaulted || token.IsCancellationRequested ? null : t.Result;
+                _status.Text = t.IsFaulted ? "Could not read it: " + t.Exception.GetBaseException().Message : doneMessage ?? "";
+                Render();
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        private void RenderPageHeader()
+        {
+            switch (_page)
+            {
+                case "temp":
+                    _title.Text = "Temporary files";
+                    var temp = _pageData as List<Cleanup.TempItem>;
+                    _subtitle.Text = "Your temp folder (%TEMP%)" + (temp == null ? "" : "   ·   " + Fmt(temp.Sum(x => x.Size)) + " in " + Files(temp.Sum(x => x.Files)));
+                    break;
+                case "bin":
+                    _title.Text = "Recycle Bin";
+                    var bin = _pageData as List<Cleanup.BinInfo>;
+                    _subtitle.Text = bin == null ? "Files you deleted, waiting to be emptied" : bin.Count == 0 ? "Empty" : Fmt(bin.Sum(b => b.Size)) + " in " + Items(bin.Sum(b => b.Items));
+                    break;
+                default:
+                    _title.Text = "Old downloads";
+                    var dl = _pageData as List<FileEntry>;
+                    _subtitle.Text = "Files in Downloads older than " + Cleanup.OldMonths + " months" + (dl == null ? "" : "   ·   " + Fmt(dl.Sum(f => f.Size)) + " in " + Files(dl.Count));
+                    break;
             }
-            double max = Math.Max(1, _result.Insta[0].Size);
-            foreach (var f in _result.Insta)
-                _list.Items.Add(Row(Glyph(f.Ext), f.Name, f.Folder + "   ·   " + f.Modified.ToString("d MMM yyyy, HH:mm"), f.Size, f.Size / max,
-                                    f.Ext == ".lrv" ? Theme.TextMuted : Amber, f));
+        }
+
+        private static string Items(long n) { return n == 1 ? "1 item" : n.ToString("N0") + " items"; }
+
+        private void RenderPage()
+        {
+            if (_pageLoading) { _info.Text = "Checking…"; return; }
+            if (_pageData == null) { _info.Text = "This could not be read. Try \"Scan again\"."; return; }
+            if (_page == "temp") RenderTemp();
+            else if (_page == "bin") RenderBin();
+            else RenderDownloads();
+        }
+
+        private void RenderTemp()
+        {
+            var items = (List<Cleanup.TempItem>)_pageData;
+            long total = items.Sum(x => x.Size);
+            _info.Text = "Apps and installers leave temporary files here and often forget to remove them. Cleaning deletes them for good, as nothing needs them. " +
+                         "To be safe it skips anything changed in the last 24 hours and anything an app is still using.";
+            var clean = Btn("Clean temporary files", "Primary", (s, e) => CleanTempNow());
+            clean.Margin = new Thickness(0, 8, 8, 0);
+            clean.IsEnabled = total > 0;
+            _actionBar.Children.Add(clean);
+            double max = items.Count > 0 ? Math.Max(1, items[0].Size) : 1;
+            var orange = Theme.Make("#FFF28E5E");
+            foreach (var it in items.Take(300))
+            {
+                bool recent = it.Newest > DateTime.Now - Cleanup.KeepRecent;
+                string sub = (it.IsFolder ? Files(it.Files) + "   ·   " : "") + "last changed " + it.Newest.ToString("d MMM yyyy") + (recent ? "   ·   recent, will be kept" : "");
+                _list.Items.Add(Row(it.IsFolder ? "" : Glyph(Path.GetExtension(it.Name).ToLowerInvariant()), it.Name, sub, it.Size, it.Size / max, recent ? Theme.TextMuted : orange, it));
+            }
+            if (_list.Items.Count == 0) _list.Items.Add(Empty("Your temp folder is already empty."));
+        }
+
+        private void CleanTempNow()
+        {
+            var ans = MessageBox.Show(this, "Delete temporary files?\n\nThey are deleted for good, not sent to the Recycle Bin. Files changed in the last 24 hours and files in use are skipped, so open apps are not affected.",
+                                      AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (ans != MessageBoxResult.Yes) return;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            _pageLoading = true;
+            SetBusyUi(true, true);
+            _status.Text = "Cleaning temporary files…";
+            long freed = 0; int deleted = 0, skipped = 0;
+            Task.Factory.StartNew(() => Cleanup.CleanTemp(token, out freed, out deleted, out skipped), TaskCreationOptions.LongRunning).ContinueWith(t =>
+            {
+                _pageLoading = false;
+                SetBusyUi(false, false);
+                LoadDrives();
+                OpenPage("temp", string.Format("Freed {0}: {1:N0} files deleted{2}.", Fmt(freed), deleted,
+                                               skipped > 0 ? string.Format(", {0:N0} kept (recent or in use)", skipped) : ""));
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        private void RenderBin()
+        {
+            var bins = (List<Cleanup.BinInfo>)_pageData;
+            long total = bins.Sum(b => b.Size), items = bins.Sum(b => b.Items);
+            _info.Text = "Files you delete wait here until the Recycle Bin is emptied, and they keep using space until then. " +
+                         "Emptying it deletes them permanently, so open it first if you want to look or restore something.";
+            var empty = Btn(items > 0 ? "Empty Recycle Bin (" + Fmt(total) + ")" : "Recycle Bin is empty", "Primary", (s, e) => EmptyBinNow(items, total));
+            empty.Margin = new Thickness(0, 8, 8, 0);
+            empty.IsEnabled = items > 0;
+            _actionBar.Children.Add(empty);
+            var open = Btn("Open Recycle Bin", "Subtle", (s, e) => Cleanup.OpenRecycleBin());
+            open.Margin = new Thickness(0, 8, 8, 0);
+            _actionBar.Children.Add(open);
+            double max = bins.Count > 0 ? Math.Max(1, bins[0].Size) : 1;
+            foreach (var b in bins) _list.Items.Add(Row("", b.Drive + " drive", Items(b.Items), b.Size, b.Size / max, Theme.Accent, null));
+            if (bins.Count == 0) _list.Items.Add(Empty("The Recycle Bin is empty."));
+        }
+
+        private void EmptyBinNow(long items, long size)
+        {
+            var ans = MessageBox.Show(this, string.Format("Permanently delete {0} ({1}) from the Recycle Bin?\n\nThis cannot be undone.", Items(items), Fmt(size)),
+                                      AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (ans != MessageBoxResult.Yes) return;
+            _pageLoading = true;
+            SetBusyUi(true, true);
+            _status.Text = "Emptying the Recycle Bin…";
+            Task.Factory.StartNew(() => Cleanup.EmptyRecycleBin(), TaskCreationOptions.LongRunning).ContinueWith(t =>
+            {
+                _pageLoading = false;
+                SetBusyUi(false, false);
+                LoadDrives();
+                OpenPage("bin", !t.IsFaulted && t.Result ? "Recycle Bin emptied: " + Fmt(size) + " freed." : "Windows could not empty the Recycle Bin.");
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        private void RenderDownloads()
+        {
+            var files = (List<FileEntry>)_pageData;
+            _info.Text = "Files in your Downloads folder downloaded or last changed more than " + Cleanup.OldMonths + " months ago. Installers and zip files you have already used are usually safe to remove. " +
+                         "Select files (Ctrl or Shift to pick several), then send them to the Recycle Bin or move them to another drive.";
+            if (files.Count > 0) AddFileActions();
+            string root = (Cleanup.DownloadsFolder ?? "").TrimEnd('\\');
+            double max = files.Count > 0 ? Math.Max(1, files[0].Size) : 1;
+            foreach (var f in files.Take(1000))
+            {
+                string rel = root.Length > 0 && f.Folder.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? "Downloads" + f.Folder.Substring(root.Length) : f.Folder;
+                _list.Items.Add(Row(Glyph(f.Ext), f.Name, rel + "   ·   " + f.Modified.ToString("d MMM yyyy"), f.Size, f.Size / max, Purple, f));
+            }
+            if (files.Count == 0) _list.Items.Add(Empty("Nothing old in Downloads. Nice and tidy."));
         }
 
         // ------------------------------------------------------------------ navigation and actions
@@ -405,18 +869,40 @@ namespace DiskRadar
             return fe == null ? null : fe.Tag;
         }
 
+        private List<object> SelectedTags()
+        {
+            return _list.SelectedItems.OfType<FrameworkElement>().Select(x => x.Tag).Where(t => t != null).ToList();
+        }
+
         private void OpenSelected()
         {
             var tag = SelectedTag();
             var node = tag as DirNode;
-            if (node != null && _tab == "Folders") { _current = node; Render(); return; }
+            if (node != null && _tab == "Folders" && _page == null) { _current = node; Render(); return; }
             if (node != null) { Reveal(node.FullPath, true); return; }
+            var cat = tag as CategoryTotal;
+            if (cat != null) { ShowType(cat.Name); return; }
+            var ti = tag as Cleanup.TempItem;
+            if (ti != null) { Reveal(ti.Path, ti.IsFolder); return; }
             var f = tag as FileEntry;
             if (f != null) Reveal(f.Path, false);
         }
 
         private void GoUp()
         {
+            if (_page != null) return;
+            if (_tab == "File types" && _typeFilter != null)
+            {
+                string from = _typeFilter;
+                _typeFilter = null;
+                Render();
+                foreach (FrameworkElement item in _list.Items)
+                {
+                    var c = item.Tag as CategoryTotal;
+                    if (c != null && c.Name == from) { _list.SelectedItem = item; _list.ScrollIntoView(item); break; }
+                }
+                return;
+            }
             if (_tab == "Folders" && _current != null && _current.Parent != null)
             {
                 var from = _current;
@@ -429,15 +915,31 @@ namespace DiskRadar
 
         private bool BuildContextMenu()
         {
-            var tag = SelectedTag();
+            var tags = SelectedTags();
+            if (tags.Count == 0) return false;
+            var menu = _list.ContextMenu;
+            menu.Items.Clear();
+            var files = tags.OfType<FileEntry>().ToList();
+            if (tags.Count > 1)
+            {
+                if (files.Count == 0) return false;
+                menu.Items.Add(MenuItem(string.Format("Move {0:N0} files to another drive...", files.Count), () => MoveSelected()));
+                menu.Items.Add(new Separator { Style = Theme.S("MenuSep") });
+                menu.Items.Add(MenuItem(string.Format("Send {0:N0} files to Recycle Bin...", files.Count), () => RecycleSelected()));
+                return true;
+            }
+            var tag = tags[0];
+            var ti = tag as Cleanup.TempItem;
+            if (ti != null) { menu.Items.Add(MenuItem(ti.IsFolder ? "Open in File Explorer" : "Show in File Explorer", () => Reveal(ti.Path, ti.IsFolder))); return true; }
+            var cat = tag as CategoryTotal;
+            if (cat != null) { menu.Items.Add(MenuItem("Show these files", () => ShowType(cat.Name))); return true; }
             string path = tag is DirNode ? ((DirNode)tag).FullPath : tag is FileEntry ? ((FileEntry)tag).Path : null;
             if (path == null) return false;
             bool isDir = tag is DirNode;
-            var menu = _list.ContextMenu;
-            menu.Items.Clear();
-            if (isDir && _tab == "Folders") menu.Items.Add(MenuItem("Look inside", () => OpenSelected()));
+            if (isDir && _tab == "Folders" && _page == null) menu.Items.Add(MenuItem("Look inside", () => OpenSelected()));
             menu.Items.Add(MenuItem(isDir ? "Open in File Explorer" : "Show in File Explorer", () => Reveal(path, isDir)));
             menu.Items.Add(MenuItem("Copy path", () => { try { Clipboard.SetText(path); _status.Text = "Copied: " + path; } catch { } }));
+            if (!isDir) menu.Items.Add(MenuItem("Move to another drive...", () => MoveSelected()));
             menu.Items.Add(new Separator { Style = Theme.S("MenuSep") });
             menu.Items.Add(MenuItem("Send to Recycle Bin...", () => RecycleSelected()));
             return true;
@@ -462,8 +964,13 @@ namespace DiskRadar
 
         private void RecycleSelected()
         {
-            if (IsBusy || _result == null) return;
-            var tag = SelectedTag();
+            if (IsBusy) return;
+            var tags = SelectedTags();
+            var files = tags.OfType<FileEntry>().ToList();
+            if (tags.Count == 0) { _status.Text = "Select one or more files first (Ctrl or Shift to pick several)."; return; }
+            if (files.Count > 0 && (tags.Count > 1 || _page != null)) { RecycleFiles(files); return; }
+            if (_result == null) return;
+            var tag = tags[0];
             var node = tag as DirNode;
             var file = tag as FileEntry;
             if (node == null && file == null) return;
@@ -475,96 +982,138 @@ namespace DiskRadar
             var ans = MessageBox.Show(this,
                 string.Format("Send this {0} to the Recycle Bin?\n\n{1}\n{2}\n\n{3}You can restore it from the Recycle Bin. The space is freed once the Recycle Bin is emptied.",
                               node != null ? "folder" : "file", path, Fmt(size), warn == null ? "" : "⚠  " + warn + "\n\n"),
-                "Disk Space Radar", MessageBoxButton.YesNo, warn == null ? MessageBoxImage.Question : MessageBoxImage.Warning, MessageBoxResult.No);
+                AppInfo.Name, MessageBoxButton.YesNo, warn == null ? MessageBoxImage.Question : MessageBoxImage.Warning, MessageBoxResult.No);
             if (ans != MessageBoxResult.Yes) return;
 
             string err = Safety.Recycle(path, node != null);
             if (err != null) { _status.Text = "Not moved to the Recycle Bin: " + err; return; }
-            RemoveFromResult(path, size);
+            RemoveFromResult(path, size, file != null ? file.Ext : null);
             _status.Text = string.Format("Sent to the Recycle Bin: {0} ({1}). Empty the Recycle Bin to get the space back.", path, Fmt(size));
             LoadDrives();
             Render();
         }
 
-        private void RecyclePreviews()
+        private void RecycleFiles(List<FileEntry> files)
         {
-            var prev = _result.Insta.Where(f => f.Ext == ".lrv").ToList();
-            long size = prev.Sum(f => f.Size);
+            long size = files.Sum(f => f.Size);
+            string warn = files.Select(f => Safety.WarningFor(f.Path)).FirstOrDefault(w => w != null);
+            string names = string.Join("\n", files.Take(6).Select(f => f.Name).ToArray()) + (files.Count > 6 ? string.Format("\n… and {0:N0} more", files.Count - 6) : "");
             var ans = MessageBox.Show(this,
-                string.Format("Send {0:N0} .lrv preview files ({1}) to the Recycle Bin?\n\nYour full-quality .insv footage is not touched. You can restore the previews from the Recycle Bin; the space is freed once it is emptied.", prev.Count, Fmt(size)),
-                "Disk Space Radar", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                string.Format("Send {0} ({1}) to the Recycle Bin?\n\n{2}\n\n{3}You can restore them from the Recycle Bin. The space is freed once the Recycle Bin is emptied.",
+                              Files(files.Count), Fmt(size), names, warn == null ? "" : "⚠  Some of these: " + warn + "\n\n"),
+                AppInfo.Name, MessageBoxButton.YesNo, warn == null ? MessageBoxImage.Question : MessageBoxImage.Warning, MessageBoxResult.No);
             if (ans != MessageBoxResult.Yes) return;
-            int ok = 0, failed = 0; long freed = 0;
-            foreach (var f in prev)
+            int ok = 0, failed = 0; long freed = 0; string firstErr = null;
+            Mouse.OverrideCursor = Cursors.Wait;
+            try
             {
-                if (Safety.Recycle(f.Path, false) == null) { ok++; freed += f.Size; RemoveFromResult(f.Path, f.Size); }
-                else failed++;
+                foreach (var f in files)
+                {
+                    string err = Safety.Recycle(f.Path, false);
+                    if (err == null) { ok++; freed += f.Size; RemoveFromResult(f.Path, f.Size, f.Ext); RemoveFromPage(f.Path); }
+                    else { failed++; if (firstErr == null) firstErr = f.Name + ": " + err; }
+                }
             }
-            _status.Text = string.Format("{0:N0} preview files ({1}) sent to the Recycle Bin{2}. Empty the Recycle Bin to get the space back.",
-                                         ok, Fmt(freed), failed > 0 ? string.Format(", {0:N0} could not be moved", failed) : "");
+            finally { Mouse.OverrideCursor = null; }
+            _status.Text = string.Format("{0} ({1}) sent to the Recycle Bin{2}. Empty the Recycle Bin to get the space back.",
+                                         Files(ok), Fmt(freed), failed > 0 ? string.Format(" · {0:N0} not moved ({1})", failed, firstErr) : "");
             LoadDrives();
             Render();
         }
 
-        private void MoveRawFootage()
+        private void RemoveFromPage(string path)
         {
-            var files = _result.Insta.Where(f => f.Ext == ".insv" || f.Ext == ".insp").ToList();
+            var list = _pageData as List<FileEntry>;
+            if (list != null) list.RemoveAll(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void MoveSelected()
+        {
+            if (IsBusy) return;
+            var files = SelectedTags().OfType<FileEntry>().ToList();
+            if (files.Count == 0) { _status.Text = "Select one or more files first (Ctrl or Shift to pick several)."; return; }
+            string root = _page == "downloads" ? Cleanup.DownloadsFolder : _result != null ? _result.Root.FullPath : Path.GetDirectoryName(files[0].Path);
+            MoveFiles(files, root);
+        }
+
+        /// <summary>Moves files to another drive, keeping their folder names. Windows' and installed apps' files are refused.</summary>
+        private void MoveFiles(List<FileEntry> files, string sourceRoot)
+        {
+            var refused = files.Where(f => Safety.BlockedReason(f.Path) != null || Safety.WarningFor(f.Path) != null).ToList();
+            files = files.Except(refused).ToList();
+            if (files.Count == 0)
+            {
+                MessageBox.Show(this, "These files belong to Windows or to an installed app, so they are not moved: the app could stop working.",
+                                AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             long total = files.Sum(f => f.Size);
             string dest;
-            using (var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose where to move your raw Insta360 footage (for example an external drive)", ShowNewFolderButton = true })
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose where to move the files (for example an external drive)", ShowNewFolderButton = true })
             {
                 if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
                 dest = dlg.SelectedPath;
             }
 
-            string srcDrive = Path.GetPathRoot(_result.Root.FullPath);
+            string srcDrive = Path.GetPathRoot(files[0].Path);
             string dstDrive = Path.GetPathRoot(dest);
             if (string.Equals(srcDrive, dstDrive, StringComparison.OrdinalIgnoreCase))
             {
                 MessageBox.Show(this, "That folder is on the same drive (" + dstDrive + "), so moving there would not free any space.\n\nChoose a folder on another drive, such as an external hard drive.",
-                                "Disk Space Radar", MessageBoxButton.OK, MessageBoxImage.Information);
+                                AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             long free = 0;
             try { free = new DriveInfo(dstDrive).AvailableFreeSpace; } catch { }
             if (free < total + 512L * 1024 * 1024)
             {
-                MessageBox.Show(this, string.Format("{0} has {1} free, but the footage needs {2}.\n\nChoose a drive with more space.", dstDrive, Fmt(free), Fmt(total)),
-                                "Disk Space Radar", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, string.Format("{0} has {1} free, but the files need {2}.\n\nChoose a drive with more space.", dstDrive, Fmt(free), Fmt(total)),
+                                AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             var ans = MessageBox.Show(this,
-                string.Format("Move {0:N0} raw files ({1}) to:\n{2}\n\nEach file is copied, checked to be complete, and only then removed from {3}. " +
-                              "Folder names are kept. Files that already exist at the destination are left alone.\n\nThis can take a while for large footage. Keep both drives connected.",
-                              files.Count, Fmt(total), dest, srcDrive),
-                "Disk Space Radar", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                string.Format("Move {0} ({1}) to:\n{2}\n\nEach file is copied, checked to be complete, and only then removed from {3}. " +
+                              "Folder names are kept. Files that already exist at the destination are left alone.{4}\n\nKeep both drives connected until it finishes.",
+                              Files(files.Count), Fmt(total), dest, srcDrive,
+                              refused.Count > 0 ? string.Format("\n\n{0} that belong to Windows or installed apps stay where they are.", Files(refused.Count)) : ""),
+                AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
             if (ans != MessageBoxResult.Yes) return;
 
             _cts = new CancellationTokenSource();
-            _mover = new FootageMover(files, _result.Root.FullPath, dest);
+            _mover = new FootageMover(files, sourceRoot, dest);
             var mover = _mover;
             var token = _cts.Token;
+            string page = _page;
             SetBusyUi(true, false);
             Task.Factory.StartNew(() => mover.Run(token), TaskCreationOptions.LongRunning).ContinueWith(t =>
             {
                 SetBusyUi(false, false);
-                string summary = string.Format("Moved {0:N0} files ({1}) to {2}.", mover.Moved, Fmt(mover.MovedBytes), dest);
+                string summary = string.Format("Moved {0} ({1}) to {2}.", Files(mover.Moved), Fmt(mover.MovedBytes), dest);
                 if (mover.Skipped > 0) summary += string.Format("\n{0:N0} already existed at the destination and were left in place.", mover.Skipped);
                 if (mover.Errors.Count > 0) summary += string.Format("\n{0:N0} could not be moved (the originals are untouched):\n- {1}", mover.Errors.Count, string.Join("\n- ", mover.Errors.Take(8)));
                 if (token.IsCancellationRequested) summary = "Stopped. " + summary;
                 _status.Text = summary.Split('\n')[0];
                 if (_closeWhenIdle) { Close(); return; }
-                MessageBox.Show(this, summary, "Disk Space Radar", MessageBoxButton.OK, mover.Errors.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
-                StartScan(_scanRoot);
+                MessageBox.Show(this, summary, AppInfo.Name, MessageBoxButton.OK, mover.Errors.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+                LoadDrives();
+                if (page != null) OpenPage(page, summary.Split('\n')[0]);
+                else if (_scanRoot != null) StartScan(_scanRoot);
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
         /// <summary>Subtracts a removed item from the tree and the lists, so the view updates without a rescan.</summary>
-        private void RemoveFromResult(string path, long size)
+        private void RemoveFromResult(string path, long size, string ext = null)
         {
             if (_result == null) return;
-            _result.Largest.RemoveAll(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase) || f.Path.StartsWith(path + @"\", StringComparison.OrdinalIgnoreCase));
-            _result.Insta.RemoveAll(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase) || f.Path.StartsWith(path + @"\", StringComparison.OrdinalIgnoreCase));
+            Predicate<FileEntry> gone = f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase) || f.Path.StartsWith(path + @"\", StringComparison.OrdinalIgnoreCase);
+            _result.Largest.RemoveAll(gone);
+            foreach (var l in _result.ByType.Values) l.RemoveAll(gone);
+            if (ext != null)
+            {
+                var cat = _result.Categories.FirstOrDefault(c => c.Name == Scanner.Category(ext));
+                if (cat != null) { cat.Size = Math.Max(0, cat.Size - size); cat.Count = Math.Max(0, cat.Count - 1); }
+            }
+            if (!Safety.IsUnder(path, _result.Root.FullPath)) return;   // e.g. an old download outside the scanned place
 
             DirNode owner = FindNode(_result.Root, path);
             if (owner != null && owner.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase) && owner.Parent != null)
@@ -703,7 +1252,7 @@ namespace DiskRadar
         {
             switch (Scanner.Category(ext))
             {
-                case "Insta360 footage": case "Videos": return "";
+                case "360° camera footage": case "Videos": return "";
                 case "Images": return "";
                 case "Audio": return "";
                 case "Archives & disk images": return "";
@@ -716,7 +1265,7 @@ namespace DiskRadar
         {
             switch (cat)
             {
-                case "Insta360 footage": case "Videos": return "";
+                case "360° camera footage": case "Videos": return "";
                 case "Images": return "";
                 case "Audio": return "";
                 case "Documents": return "";
@@ -734,7 +1283,7 @@ namespace DiskRadar
         {
             switch (cat)
             {
-                case "Insta360 footage": return Amber;
+                case "360° camera footage": return Amber;
                 case "Videos": return Red;
                 case "Images": return Green;
                 case "Audio": return Theme.Make("#FF5EC8F2");

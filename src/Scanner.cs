@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -41,7 +41,8 @@ namespace DiskRadar
         public DirNode Root;
         public List<FileEntry> Largest;
         public List<CategoryTotal> Categories;
-        public List<FileEntry> Insta;
+        /// <summary>For each file type: its biggest files, biggest first (up to Scanner.FilesPerType).</summary>
+        public Dictionary<string, List<FileEntry>> ByType;
         public long Files;
         public long Folders;
         public long CloudOnlyBytes;
@@ -53,6 +54,7 @@ namespace DiskRadar
     public sealed class Scanner
     {
         public const int TopFiles = 300;
+        public const int FilesPerType = 500;
 
         private long _files, _folders, _cloud;
         private int _denied;
@@ -64,7 +66,31 @@ namespace DiskRadar
         private long _topMin;
 
         private readonly ConcurrentDictionary<string, long[]> _cats = new ConcurrentDictionary<string, long[]>();
-        private readonly List<FileEntry> _insta = new List<FileEntry>();
+        private readonly ConcurrentDictionary<string, TopList> _byType = new ConcurrentDictionary<string, TopList>();
+
+        /// <summary>Keeps the N biggest files seen; cheap to add to from several threads.</summary>
+        private sealed class TopList
+        {
+            private readonly int _n;
+            private readonly List<FileEntry> _items = new List<FileEntry>();
+            private long _min;
+            public TopList(int n) { _n = n; }
+            public bool Wants(long size) { return size > Interlocked.Read(ref _min); }
+            public void Add(FileEntry fe)
+            {
+                lock (_items)
+                {
+                    _items.Add(fe);
+                    if (_items.Count >= _n * 2)
+                    {
+                        _items.Sort((x, y) => y.Size.CompareTo(x.Size));
+                        _items.RemoveRange(_n, _items.Count - _n);
+                        Interlocked.Exchange(ref _min, _items[_items.Count - 1].Size);
+                    }
+                }
+            }
+            public List<FileEntry> Result() { lock (_items) return _items.OrderByDescending(f => f.Size).Take(_n).ToList(); }
+        }
 
         public long FilesSeen { get { return Interlocked.Read(ref _files); } }
         public string Current { get { return _current; } }
@@ -79,8 +105,6 @@ namespace DiskRadar
 
             List<FileEntry> top;
             lock (_topLock) { top = _top.OrderByDescending(f => f.Size).Take(TopFiles).ToList(); }
-            List<FileEntry> insta;
-            lock (_insta) { insta = _insta.OrderByDescending(f => f.Size).ToList(); }
 
             return new ScanResult
             {
@@ -88,7 +112,7 @@ namespace DiskRadar
                 Largest = top,
                 Categories = _cats.Select(kv => new CategoryTotal { Name = kv.Key, Size = kv.Value[0], Count = kv.Value[1] })
                                   .OrderByDescending(c => c.Size).ToList(),
-                Insta = insta,
+                ByType = _byType.ToDictionary(kv => kv.Key, kv => kv.Value.Result()),
                 Files = FilesSeen,
                 Folders = Interlocked.Read(ref _folders),
                 CloudOnlyBytes = Interlocked.Read(ref _cloud),
@@ -168,16 +192,18 @@ namespace DiskRadar
             int dot = name.LastIndexOf('.');
             string ext = dot >= 0 ? name.Substring(dot).ToLowerInvariant() : string.Empty;
 
-            long[] acc = _cats.GetOrAdd(Category(ext), _ => new long[2]);
+            string cat = Category(ext);
+            long[] acc = _cats.GetOrAdd(cat, _ => new long[2]);
             Interlocked.Add(ref acc[0], size);
             Interlocked.Increment(ref acc[1]);
 
-            bool isInsta = ext == ".insv" || ext == ".insp" || ext == ".lrv";
+            var typeTop = _byType.GetOrAdd(cat, _ => new TopList(FilesPerType));
+            bool forType = typeTop.Wants(size);
             bool isTop = size > Interlocked.Read(ref _topMin);
-            if (!isInsta && !isTop) return;
+            if (!forType && !isTop) return;
 
             var fe = new FileEntry { Path = Native.Combine(dir, name), Name = name, Folder = dir, Ext = ext, Size = size, Modified = Native.ToLocal(d.ftLastWriteTime) };
-            if (isInsta) lock (_insta) _insta.Add(fe);
+            if (forType) typeTop.Add(fe);
             if (isTop)
             {
                 lock (_topLock)
@@ -227,7 +253,7 @@ namespace DiskRadar
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Action<string, string> add = (cat, exts) => { foreach (var e in exts.Split(' ')) map["." + e] = cat; };
-            add("Insta360 footage", "insv insp lrv");
+            add("360° camera footage", "insv insp lrv");
             add("Videos", "mp4 mov mkv avi webm m4v wmv flv mts m2ts 3gp mpg mpeg");
             add("Images", "jpg jpeg png gif webp bmp heic heif tif tiff raw cr2 nef arw dng svg ico psd");
             add("Audio", "mp3 wav m4a flac aac ogg wma opus aiff");

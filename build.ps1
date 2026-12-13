@@ -19,16 +19,17 @@ if (-not (Test-Path $Icon)) { & (Join-Path $Root 'make-icon.ps1') -OutPath $Icon
 $Sources = Get-ChildItem (Join-Path $Root 'src\*.cs') | ForEach-Object { $_.FullName }
 $Refs = @(
     "$Wpf\PresentationFramework.dll", "$Wpf\PresentationCore.dll", "$Wpf\WindowsBase.dll",
+    "$Wpf\UIAutomationClient.dll", "$Wpf\UIAutomationTypes.dll",
     "$Net\System.Xaml.dll", "$Net\System.Windows.Forms.dll", "$Net\System.Core.dll",
-    "$Net\Microsoft.VisualBasic.dll", "$Net\System.Drawing.dll"
+    "$Net\Microsoft.VisualBasic.dll", "$Net\System.Drawing.dll", "$Net\System.Management.dll", "$Net\System.dll"
 )
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', '/warn:3',
-             "/win32icon:$Icon", "/win32manifest:$(Join-Path $Root 'src\app.manifest')", "/out:$Exe")
+             "/win32icon:$Icon", "/resource:$Icon,DiskRadar.ico", "/win32manifest:$(Join-Path $Root 'src\app.manifest')", "/out:$Exe")
 foreach ($r in $Refs) { $cscArgs += "/reference:$r" }
 $cscArgs += $Sources
 
 Write-Host 'Compiling DiskRadar.exe...' -ForegroundColor Cyan
-& $Csc @cscArgs
+& $Csc @cscArgs | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed with code $LASTEXITCODE" }
 Write-Host "Built $Exe" -ForegroundColor Green
 if ($AppOnly) { return }

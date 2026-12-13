@@ -45,8 +45,7 @@ class UiShot
                 case 5: Snap(win, Path.Combine(outDir, "3-drilldown.png")); step++; break;
                 case 6: fTab.SetValue(win, "Largest files"); mRender.Invoke(win, null); step++; break;
                 case 7: Snap(win, Path.Combine(outDir, "4-largest.png")); fTab.SetValue(win, "File types"); mRender.Invoke(win, null); step++; break;
-                case 8: Snap(win, Path.Combine(outDir, "5-types.png")); fTab.SetValue(win, "Insta360"); mRender.Invoke(win, null); step++; break;
-                case 9: Snap(win, Path.Combine(outDir, "6-insta360.png")); step++; break;
+                case 8: Snap(win, Path.Combine(outDir, "5-types.png")); step++; break;
                 default: timer.Stop(); win.Close(); app.Shutdown(); break;
             }
         };
@@ -58,7 +57,12 @@ class UiShot
     /// instead of the real volume name (which can be a computer name or an email address).</summary>
     static void HideDriveNames(Window w)
     {
-        var drives = (System.Windows.Controls.Panel)typeof(MainWindow).GetField("_drives", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var cloud = typeof(MainWindow).GetField("_navCloud", flags);
+        if (cloud != null) ((UIElement)cloud.GetValue(w)).Visibility = Visibility.Collapsed;   // cloud drive names can be email addresses
+        var field = typeof(MainWindow).GetField("_navDrives", flags);
+        if (field == null) return;
+        var drives = (System.Windows.Controls.Panel)field.GetValue(w);
         for (int i = drives.Children.Count - 1; i >= 0; i--)
         {
             var card = drives.Children[i];

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -39,8 +39,8 @@ class EngineTest
         Check(r.Root.Size == expected, string.Format("fixture total exact ({0:N0} = {1:N0} bytes)", r.Root.Size, expected));
         Check(r.Files == 7, "file count includes the 300+ char path file (" + r.Files + ")");
         Check(r.Largest.Count > 0 && r.Largest[0].Name == "big_installer.exe", "largest file first");
-        Check(r.Insta.Count == 4, "4 Insta360 files found (.insv/.insp/.lrv)");
-        Check(r.Categories.First(c => c.Name == "Insta360 footage").Size == 9300000, "Insta360 category size");
+        Check(r.ByType["360° camera footage"].Count == 4, "4 camera files found by type (.insv/.insp/.lrv)");
+        Check(r.Categories.First(c => c.Name == "360° camera footage").Size == 9300000, "camera footage category size");
         var insta = r.Root.Children.First(c => c.Name == "Insta360");
         Check(insta.Size == 9300000 && insta.Children.Count == 2, "folder tree sizes roll up");
         Check(Scanner.ListFiles(day1, 10).Count == 2, "ListFiles lists a folder's own files");
@@ -53,7 +53,7 @@ class EngineTest
         Check(Safety.WarningFor(@"C:\Program Files\App\x.dll") != null, "Program Files gets a warning");
 
         // ---------- mover: copy, verify, delete original, keep folders, keep dates
-        var raw = r.Insta.Where(f => f.Ext != ".lrv").ToList();
+        var raw = r.ByType["360° camera footage"].Where(f => f.Ext != ".lrv").ToList();
         DateTime stamp = File.GetLastWriteTimeUtc(Path.Combine(day1, "VID_001.insv"));
         // a file already at the destination must be left alone on both sides
         Directory.CreateDirectory(Path.Combine(dest, "Insta360", "2026-12-02"));
@@ -87,6 +87,44 @@ class EngineTest
         RemoveTree(fix);
         RemoveTree(dest);
 
+        // ---------- clean up: temporary files (in a fake temp folder, never the real one)
+        string fakeTemp = Path.Combine(Path.GetDirectoryName(fix.TrimEnd('\\')), "FakeTemp");
+        if (Directory.Exists(fakeTemp)) RemoveTree(fakeTemp);
+        Directory.CreateDirectory(Path.Combine(fakeTemp, "OldInstaller"));
+        string oldF = Path.Combine(fakeTemp, "old.tmp"), newF = Path.Combine(fakeTemp, "new.tmp"), lockedF = Path.Combine(fakeTemp, "locked.tmp");
+        string oldSub = Path.Combine(fakeTemp, "OldInstaller", "setup.cab");
+        foreach (var p in new[] { oldF, newF, lockedF, oldSub }) Write(p, 1000);
+        var past = DateTime.Now.AddDays(-3);
+        foreach (var p in new[] { oldF, lockedF, oldSub }) { File.SetCreationTime(p, past); File.SetLastWriteTime(p, past); }
+        Directory.SetLastWriteTime(Path.Combine(fakeTemp, "OldInstaller"), past);
+        string realTmp = Environment.GetEnvironmentVariable("TMP");
+        Environment.SetEnvironmentVariable("TMP", fakeTemp);
+        Check(Cleanup.TempFolder.Equals(fakeTemp, StringComparison.OrdinalIgnoreCase), "temp folder follows %TMP% (test uses a fake one)");
+        var items = Cleanup.ReadTemp(CancellationToken.None);
+        Check(items.Count == 4 && items.Sum(x => x.Size) == 4000, "temp folder measured (4 items, 4,000 bytes)");
+        long freedT; int delT, skipT;
+        using (new FileStream(lockedF, FileMode.Open, FileAccess.Read, FileShare.None))
+            Cleanup.CleanTemp(CancellationToken.None, out freedT, out delT, out skipT);
+        Environment.SetEnvironmentVariable("TMP", realTmp);
+        Check(!File.Exists(oldF) && !File.Exists(oldSub), "old temp files deleted");
+        Check(File.Exists(newF), "temp file changed in the last 24 hours kept");
+        Check(File.Exists(lockedF), "temp file in use kept");
+        Check(!Directory.Exists(Path.Combine(fakeTemp, "OldInstaller")), "emptied old temp folder removed");
+        Check(freedT == 2000 && delT == 2 && skipT == 2, "temp clean-up counts (2 deleted, 2 kept)");
+        RemoveTree(fakeTemp);
+
+        // ---------- clean up: read-only checks on this PC
+        var bins = Cleanup.ReadRecycleBin();
+        Check(bins != null, "Recycle Bin can be read (" + bins.Sum(b => b.Items) + " items)");
+        long seenDl;
+        var oldDl = Cleanup.OldDownloads(CancellationToken.None, out seenDl);
+        Check(oldDl.All(f => f.Modified < DateTime.Now.AddMonths(-Cleanup.OldMonths).AddDays(1)), "old downloads are all older than " + Cleanup.OldMonths + " months (" + oldDl.Count + " of " + seenDl + ")");
+
+        // ---------- update check (reads GitHub's public release list)
+        var up = Updates.Check();
+        Console.WriteLine("INFO  update check: " + (up.Ok ? "latest release " + up.Latest + ", this build " + AppInfo.Version + ", newer: " + up.Newer : up.Error));
+        Check(up.Ok, "latest release version read from GitHub");
+
         // ---------- real drives: speed and accuracy against Windows' own numbers
         for (int i = 2; i < args.Length; i++)
         {
@@ -99,7 +137,7 @@ class EngineTest
                 args[i], res.Files, res.Folders, sw.Elapsed.TotalSeconds, res.Root.Size / 1073741824.0, used / 1073741824.0, pct, res.DeniedFolders));
             foreach (var c in res.Root.Children.Take(5)) Console.WriteLine(string.Format("      {0,8:N1} GB  {1}", c.Size / 1073741824.0, c.FullPath));
             foreach (var c in res.Categories.Take(4)) Console.WriteLine(string.Format("      type  {0,8:N1} GB  {1}", c.Size / 1073741824.0, c.Name));
-            if (res.Insta.Count > 0) Console.WriteLine(string.Format("      Insta360: {0} files, {1:N1} GB", res.Insta.Count, res.Insta.Sum(f => f.Size) / 1073741824.0));
+            foreach (var kv in res.ByType.OrderByDescending(x => x.Value.Sum(f => f.Size)).Take(3)) Console.WriteLine(string.Format("      {0}: top {1} files listed", kv.Key, kv.Value.Count));
             Check(pct > 60 && pct < 115, args[i] + " counted size is close to Windows' used space");
         }
 

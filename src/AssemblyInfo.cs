@@ -1,18 +1,18 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Runtime.InteropServices;
 
 [assembly: AssemblyTitle("Disk Space Radar")]
-[assembly: AssemblyDescription("Disk Space Radar - see what fills your drives and free space safely")]
+[assembly: AssemblyDescription("Disk Space Radar by NuggetScope - see what fills your drives and free space safely")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("")]
+[assembly: AssemblyCompany("NuggetScope")]
 [assembly: AssemblyProduct("Disk Space Radar")]
-[assembly: AssemblyCopyright("Copyright (C) 2026 Disk Space Radar contributors")]
+[assembly: AssemblyCopyright("Copyright (C) 2026 NuggetScope")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyInformationalVersion("2.0.0")]
 
 // Declaring a modern .NET Framework turns off the old 260-character path limit for file copies
 // and moves (with longPathAware in app.manifest), so footage in deep folders can be moved too.
