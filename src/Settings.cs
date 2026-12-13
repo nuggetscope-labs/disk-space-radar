@@ -36,6 +36,10 @@ namespace DiskRadar
         public bool AlertFull = true;             // a Windows notification when a drive passes the red level
         public long LastUpdateCheck;              // UTC ticks
         public string SkippedVersion = "";        // "not now" for this version
+        public bool AutoSortOn;                   // sort Downloads once a day (off until the user turns it on)
+        public int AutoSortDays = 7;              // new downloads stay at the top this long
+        public string AutoSortFolder = "";        // empty = Windows' Downloads folder
+        public long AutoSortLastRun;              // UTC ticks
 
         private static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DiskSpaceRadar"); } }
         private static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
@@ -82,6 +86,10 @@ namespace DiskRadar
                 case "AlertFull": AlertFull = v == "1"; break;
                 case "LastUpdateCheck": long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out LastUpdateCheck); break;
                 case "SkippedVersion": SkippedVersion = v; break;
+                case "AutoSortOn": AutoSortOn = v == "1"; break;
+                case "AutoSortDays": AutoSortDays = Clamp(Int(v, 7), 0, 365); break;
+                case "AutoSortFolder": AutoSortFolder = v; break;
+                case "AutoSortLastRun": long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out AutoSortLastRun); break;
             }
         }
 
@@ -128,7 +136,9 @@ namespace DiskRadar
                     "ColorSystem=" + ColorSystem, "ColorOther=" + ColorOther,
                     "WarnAt=" + WarnAt, "CritAt=" + CritAt,
                     "CheckUpdates=" + B(CheckUpdates), "AlertFull=" + B(AlertFull),
-                    "LastUpdateCheck=" + LastUpdateCheck.ToString(CultureInfo.InvariantCulture), "SkippedVersion=" + SkippedVersion
+                    "LastUpdateCheck=" + LastUpdateCheck.ToString(CultureInfo.InvariantCulture), "SkippedVersion=" + SkippedVersion,
+                    "AutoSortOn=" + B(AutoSortOn), "AutoSortDays=" + AutoSortDays, "AutoSortFolder=" + AutoSortFolder,
+                    "AutoSortLastRun=" + AutoSortLastRun.ToString(CultureInfo.InvariantCulture)
                 };
                 string tmp = FilePath + ".tmp";
                 File.WriteAllLines(tmp, lines);

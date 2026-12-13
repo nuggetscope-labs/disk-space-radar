@@ -149,7 +149,8 @@ namespace DiskRadar
             {
                 var color = WidgetPalette.RingColor(d.Letter == Metrics.SystemLetter ? s.ColorSystem : s.ColorOther, d.UsedPct, s);
                 string name = d.Letter + ":  " + (string.IsNullOrEmpty(d.Label) || Settings.HideLabels ? "Local Disk" : d.Label);
-                var row = Row(name, Math.Round(d.UsedPct) + "% used", Metrics.Size(d.Free) + " free of " + Metrics.Size(d.Total), d.UsedPct, color);
+                string nugget = !s.ShowRing ? "" : d.Letter == Metrics.SystemLetter ? (m.Drives.Count > 1 ? "   ·   right nugget" : "   ·   nugget ring") : "   ·   left nugget";
+                var row = Row(name, Math.Round(d.UsedPct) + "% used", Metrics.Size(d.Free) + " free of " + Metrics.Size(d.Total) + nugget, d.UsedPct, color);
                 row.Cursor = Cursors.Hand;
                 row.ToolTip = "Scan " + d.Letter + ": to see what fills it";
                 string root = d.Letter + @":\";

@@ -2,7 +2,7 @@
 ; Installs for the current user only: no administrator rights, nothing written outside the user profile.
 
 #define AppName "Disk Space Radar"
-#define AppVersion "2.0.0"
+#define AppVersion "2.1.0"
 #define AppPublisher "NuggetScope"
 #define AppExe "DiskRadar.exe"
 #define SrcDir "..\build\app"
@@ -17,7 +17,7 @@ AppPublisherURL=https://github.com/nuggetscope-labs
 AppSupportURL=https://github.com/nuggetscope-labs/disk-space-radar/issues
 AppUpdatesURL=https://github.com/nuggetscope-labs/disk-space-radar/releases
 AppCopyright=Copyright (C) 2026 NuggetScope
-VersionInfoVersion=2.0.0.0
+VersionInfoVersion=2.1.0.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Setup
 VersionInfoProductName={#AppName}

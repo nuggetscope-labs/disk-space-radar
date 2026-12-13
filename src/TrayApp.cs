@@ -44,6 +44,7 @@ namespace DiskRadar
 
         public void Start(bool openScanner, string path)
         {
+            Current = this;
             Settings = Settings.Load();
             Metrics = new Metrics();
             _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -72,6 +73,44 @@ namespace DiskRadar
                     CheckForUpdates(false);
             };
             _updateTimer.Start();
+
+            // Daily Downloads sort: look two minutes after start, then every hour whether a day has passed.
+            _sortTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+            _sortTimer.Tick += (s, e) => { _sortTimer.Interval = TimeSpan.FromHours(1); AutoSortIfDue(); };
+            _sortTimer.Start();
+        }
+
+        public static TrayApp Current { get; private set; }
+        private DispatcherTimer _sortTimer;
+
+        private void AutoSortIfDue()
+        {
+            if (!Settings.AutoSortOn) return;
+            if (DateTime.UtcNow - new DateTime(Math.Max(0, Settings.AutoSortLastRun), DateTimeKind.Utc) < TimeSpan.FromHours(23)) return;
+            string folder = AutoSort.Folder(Settings);
+            int days = Settings.AutoSortDays;
+            System.Threading.Tasks.Task.Factory.StartNew(() =>
+            {
+                var plan = AutoSort.Plan(folder, days);
+                return plan.Count == 0 ? new AutoSort.Result() : AutoSort.Run(folder, plan, System.Threading.CancellationToken.None);
+            }).ContinueWith(t =>
+            {
+                if (t.IsFaulted || t.Result == null) return;   // busy or unreadable: try again in an hour
+                Settings.AutoSortLastRun = DateTime.UtcNow.Ticks;
+                SaveSettingsSoon();
+                var r = t.Result;
+                if (r.Moved > 0)
+                    Notify("Downloads sorted",
+                           (r.Moved == 1 ? "1 file" : r.Moved.ToString("N0") + " files") + " (" + MainWindow.Fmt(r.MovedBytes) + ") moved into folders by type. Click to see or undo.",
+                           () => OpenAutoSort());
+            }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        /// <summary>Opens the scanner on the Auto-sort Downloads page.</summary>
+        public void OpenAutoSort()
+        {
+            OpenScanner(null);
+            if (_scanner != null) _scanner.ShowPage("autosort");
         }
 
         /// <summary>Asks GitHub for the latest version. A newer one is announced once (unless asked for by hand).</summary>
@@ -302,6 +341,7 @@ namespace DiskRadar
             }
             _saveTimer.Stop();
             if (_updateTimer != null) _updateTimer.Stop();
+            if (_sortTimer != null) _sortTimer.Stop();
             Settings.Save();
             SystemEvents.UserPreferenceChanged -= OnThemeChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;

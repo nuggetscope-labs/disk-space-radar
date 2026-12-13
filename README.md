@@ -11,10 +11,17 @@
 - **Light:** a single small program. No admin rights, no telemetry, nothing uploaded.
 - **Windows 11 look:** Mica background, follows your light or dark mode.
 
+## New in 2.1
+
+- **Auto-sort Downloads:** keeps your Downloads folder tidy. New downloads stay where they are for a week (you can choose 1 to 30 days), then move into folders by type: Videos, Images, Audio, Programs, Compressed, Scripts & Misc and Other, with documents going to `Documents\Downloads-Docs`. See exactly what will move before you click **Sort now**, or turn on daily sorting. Nothing is deleted or replaced (a name that is taken becomes `name (2)`), downloads still in progress and files in use are left alone, and **Undo last sort** puts everything back. Daily sorting is off until you turn it on.
+- **Quieter widget:** hovering over the widget no longer pops up a tooltip. Click it for the details panel, which now says which drive is the right or left nugget.
+
+![Auto-sort Downloads](docs/screenshots/auto-sort.png)
+
 ## New in 2.0
 
 - **Taskbar widget:** RAM, processor, real temperature and download speed, right inside the taskbar next to the tray icons. Or float it on the desktop, or hide it. When app icons fill the taskbar, it shrinks to RAM and processor, then floats just above the clock if there is still no room, and moves back once there is.
-- **Drive nuggets:** the widget's border is split into two nuggets. The right nugget is the Windows drive (C:), the left nugget is the computer's other internal drives. Each fills from the gap at the top (empty) to the dot at the bottom (full), with a bright tip where it has got to, and turns amber at 80% and red at 90%. External and cloud drives are left out. Hover for the details.
+- **Drive nuggets:** the widget's border is split into two nuggets. The right nugget is the Windows drive (C:), the left nugget is the computer's other internal drives. Each fills from the gap at the top (empty) to the dot at the bottom (full), with a bright tip where it has got to, and turns amber at 80% and red at 90%. External and cloud drives are left out. Click the widget for the details (hovering shows nothing, so it never gets in the way).
 - **Details panel:** click the widget for RAM, processor, temperature, network, every drive, the apps using the most RAM, and **Free up RAM**.
 - **Clean up:** a sidebar section for temporary files, the Recycle Bin, and downloads older than six months.
 - **File types you can open up:** click a type, such as Videos, to list its biggest files, then move them to another drive or send them to the Recycle Bin.
@@ -40,6 +47,7 @@
 | **Temporary files** | Shows what apps left in your temp folder and cleans it. Anything changed in the last 24 hours or still in use is kept. |
 | **Recycle Bin** | Shows how much space the bin holds, opens it so you can look first, and empties it after asking. |
 | **Old downloads** | Files in Downloads older than six months, biggest first, ready to recycle or move. |
+| **Auto-sort Downloads** | Sorts loose downloads into folders by type, by hand or once a day, with a preview first and an undo afterwards. Works on any downloads folder you choose. |
 | **Right-click menu** | Open in File Explorer, copy the path, move to another drive, or send to the Recycle Bin. The installer can also add "Scan with Disk Space Radar" when you right-click a folder or drive in File Explorer. |
 
 | Largest files | File types | A type's biggest files |
@@ -68,6 +76,7 @@ Needs Windows 10 or 11 (64-bit) with .NET Framework 4.7.2 or later, which Window
 - **Permanent deletes only when you ask.** Cleaning temporary files deletes them for good (nothing needs them), but only inside your temp folder, never through links, and never files changed in the last 24 hours or still open. Emptying the Recycle Bin asks first.
 - **Windows is off limits.** The Windows folder, `pagefile.sys`, `hiberfil.sys`, `System Volume Information` and similar are refused. Program Files and AppData get a warning first.
 - **Moving files never loses one.** Each file is copied to a `.partial` file, checked to be complete, renamed, and only then is the original removed. Folder names and dates are kept, files that already exist at the destination are left alone, and pressing Stop cleans up the half-copied file. Moving to the same drive is blocked, since it would free nothing.
+- **Sorting never replaces or deletes.** Auto-sort moves files within the drive by renaming them (documents going to another drive use the same copy-check-remove steps), gives a taken name a `(2)`, skips anything still downloading or open, writes every move to a log, and can undo the last sort.
 - **Links are not followed.** Junctions and symbolic links are skipped so nothing is counted twice, and OneDrive or Google Drive "online-only" files are not counted as using space.
 
 ## Build from source
@@ -98,6 +107,7 @@ src/          the app (C# 5, WPF built in code, no XAML files)
   Scanner.cs       fast folder walk with FindFirstFileExW, sizes, categories, top files
   MainWindow.cs    the scanner window, its views and the clean-up pages
   Cleanup.cs       temporary files, Recycle Bin and old downloads
+  AutoSort.cs      sorting Downloads into folders by type, with undo
   TrayApp.cs       tray icon, menu, alerts, update check and the single running copy
   WidgetWindow.cs  the taskbar / floating widget
   TaskbarIcons.cs  where the taskbar's app icons are, so the widget never covers them

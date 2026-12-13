@@ -1,4 +1,4 @@
-Disk Space Radar 2.0 - see what fills your drives, and free space safely
+Disk Space Radar 2.1 - see what fills your drives, and free space safely
 Made by NuggetScope - https://github.com/nuggetscope-labs/disk-space-radar
 ========================================================================
 
@@ -35,10 +35,19 @@ HOW TO USE
   Recycle Bin      how much it holds; open it or empty it.
   Old downloads    files in Downloads older than six months.
 
+  ORGANISE (sidebar)
+  Auto-sort Downloads  moves downloads older than a week (you choose) into
+                  folders by type: Videos, Images, Audio, Programs, Compressed,
+                  Scripts & Misc, Other; documents go to Documents\Downloads-Docs.
+                  Preview first, Sort now or once a day, Undo last sort.
+                  Nothing is deleted or replaced. Daily sorting is off until
+                  you turn it on.
+
   The taskbar widget shows RAM, processor, temperature and download speed.
   Its border is two "nuggets": right = C: (Windows), left = your other
   internal drives. Each fills from the gap at the top (empty) to the dot at
-  the bottom (full). Click it for details; right-click the tray icon for settings.
+  the bottom (full). Hovering shows nothing; click it for details, and
+  right-click the tray icon for settings.
 
 SAFETY
   - Nothing is changed unless you click a button and confirm.

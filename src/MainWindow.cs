@@ -122,6 +122,12 @@ namespace DiskRadar
                 _navPages[id] = b;
                 navTop.Children.Add(b);
             }
+            var oh = T("ORGANISE", 11, Theme.TextFaint, true);
+            oh.Margin = new Thickness(12, 16, 0, 6);
+            navTop.Children.Add(oh);
+            var sortNav = NavItem("", "Auto-sort Downloads", () => OpenPage("autosort"));
+            _navPages["autosort"] = sortNav;
+            navTop.Children.Add(sortNav);
             var navScroll = new ScrollViewer { Content = navTop, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             nav.Children.Add(navScroll);
             shell.Children.Add(nav);
@@ -717,10 +723,13 @@ namespace DiskRadar
             Render();
             SetBusyUi(true, true);
             _status.Text = page == "bin" ? "Checking the Recycle Bin…" : page == "temp" ? "Measuring temporary files…" : "Looking through Downloads…";
+            string sortFolder = AutoSort.Folder(S);
+            int sortDays = S.AutoSortDays;
             Task.Factory.StartNew<object>(() =>
             {
                 if (page == "temp") return Cleanup.ReadTemp(token);
                 if (page == "bin") return Cleanup.ReadRecycleBin();
+                if (page == "autosort") return AutoSort.Plan(sortFolder, sortDays);
                 long seen;
                 return Cleanup.OldDownloads(token, out seen);
             }, TaskCreationOptions.LongRunning).ContinueWith(t =>
@@ -749,6 +758,11 @@ namespace DiskRadar
                     var bin = _pageData as List<Cleanup.BinInfo>;
                     _subtitle.Text = bin == null ? "Files you deleted, waiting to be emptied" : bin.Count == 0 ? "Empty" : Fmt(bin.Sum(b => b.Size)) + " in " + Items(bin.Sum(b => b.Items));
                     break;
+                case "autosort":
+                    _title.Text = "Auto-sort Downloads";
+                    var plan = _pageData as List<AutoSort.Item>;
+                    _subtitle.Text = AutoSort.Folder(S) + (plan == null ? "" : "   ·   " + (plan.Count == 0 ? "nothing to sort" : Files(plan.Count) + " ready to sort (" + Fmt(plan.Sum(i => i.File.Size)) + ")"));
+                    break;
                 default:
                     _title.Text = "Old downloads";
                     var dl = _pageData as List<FileEntry>;
@@ -765,7 +779,173 @@ namespace DiskRadar
             if (_pageData == null) { _info.Text = "This could not be read. Try \"Scan again\"."; return; }
             if (_page == "temp") RenderTemp();
             else if (_page == "bin") RenderBin();
+            else if (_page == "autosort") RenderAutoSort();
             else RenderDownloads();
+        }
+
+        // ------------------------------------------------------------------ auto-sort Downloads
+
+        private Settings _ownSettings;
+
+        /// <summary>The app's settings (or, without the tray app, a copy read from disk).</summary>
+        private Settings S
+        {
+            get { return TrayApp.Current != null ? TrayApp.Current.Settings : (_ownSettings ?? (_ownSettings = Settings.Load())); }
+        }
+
+        private void SaveS()
+        {
+            if (TrayApp.Current != null) TrayApp.Current.SaveSettingsSoon(); else S.Save();
+        }
+
+        /// <summary>Opens a sidebar page asked for from outside (a notification).</summary>
+        public void ShowPage(string page)
+        {
+            if (IsBusy) { _status.Text = "Finish or stop the current task first."; return; }
+            OpenPage(page);
+        }
+
+        private void RenderAutoSort()
+        {
+            var plan = (List<AutoSort.Item>)_pageData;
+            var s = S;
+            string days = s.AutoSortDays == 1 ? "1 day" : s.AutoSortDays + " days";
+            string last = s.AutoSortLastRun > 0 ? new DateTime(s.AutoSortLastRun, DateTimeKind.Utc).ToLocalTime().ToString("d MMM yyyy, HH:mm") : "never";
+            _info.Text = "Keeps this folder tidy. New downloads stay where they are for " + days + ", then move into folders by type: " +
+                         "Videos, Images, Audio, Programs, Compressed, Scripts & Misc and Other inside this folder, and documents to Documents\\Downloads-Docs. " +
+                         "Files in sub-folders and downloads still in progress are left alone. Nothing is deleted or replaced: if a name is taken, both files are kept. " +
+                         "Undo puts the last sort back.\n" +
+                         (s.AutoSortOn ? "Daily sorting is on: once a day while Disk Space Radar is running. Last sorted: " + last + "."
+                                       : "Daily sorting is off. Turn it on to sort once a day, or sort now by hand.");
+
+            var sort = Btn(plan.Count > 0 ? "Sort now (" + Files(plan.Count) + ")" : "Nothing to sort", "Primary", (o, e) => SortNow(plan));
+            sort.Margin = new Thickness(0, 8, 8, 0);
+            sort.IsEnabled = plan.Count > 0;
+            _actionBar.Children.Add(sort);
+
+            var daily = Btn(s.AutoSortOn ? "Turn off daily sorting" : "Turn on daily sorting", "Subtle", (o, e) =>
+            {
+                S.AutoSortOn = !S.AutoSortOn;
+                if (S.AutoSortOn) S.AutoSortLastRun = 0;   // first daily sort within the next hour or so
+                SaveS();
+                Render();
+            });
+            daily.Margin = new Thickness(0, 8, 8, 0);
+            _actionBar.Children.Add(daily);
+
+            Button wait = null;
+            wait = Btn("Keep new files " + days + "  ▾", "Subtle", (o, e) =>
+            {
+                var menu = new ContextMenu { PlacementTarget = wait, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                foreach (int d in AutoSort.DayChoices)
+                {
+                    int n = d;
+                    menu.Items.Add(MenuItem((n == S.AutoSortDays ? "✓  " : "     ") + (n == 1 ? "1 day" : n + " days"), () =>
+                    {
+                        S.AutoSortDays = n;
+                        SaveS();
+                        OpenPage("autosort");
+                    }));
+                }
+                menu.IsOpen = true;
+            });
+            wait.Margin = new Thickness(0, 8, 8, 0);
+            wait.ToolTip = "How long a new download stays at the top of the folder before it is sorted";
+            _actionBar.Children.Add(wait);
+
+            var folder = Btn("Change folder…", "Subtle", (o, e) => ChooseSortFolder());
+            folder.Margin = new Thickness(0, 8, 8, 0);
+            _actionBar.Children.Add(folder);
+
+            var undo = Btn("Undo last sort", "Subtle", (o, e) => UndoSort());
+            undo.Margin = new Thickness(0, 8, 8, 0);
+            undo.IsEnabled = AutoSort.CanUndo;
+            _actionBar.Children.Add(undo);
+
+            double max = Math.Max(1, plan.Sum(i => i.File.Size));   // share of everything waiting to be sorted
+            string root = AutoSort.Folder(s);
+            foreach (var it in plan.Take(1000))
+            {
+                string to = it.Group == AutoSort.DocsGroup ? "Documents\\Downloads-Docs" : Path.GetFileName(root.TrimEnd('\\')) + "\\" + it.Group;
+                _list.Items.Add(Row(Glyph(it.File.Ext), it.File.Name, "→  " + to + "   ·   " + it.File.Modified.ToString("d MMM yyyy"),
+                                    it.File.Size, it.File.Size / max, Theme.Accent, it.File));
+            }
+            if (plan.Count == 0)
+                _list.Items.Add(Empty(Directory.Exists(root) ? "Nothing to sort. Files newer than " + days + " stay where they are." : "This folder was not found. Choose another with \"Change folder…\"."));
+        }
+
+        private void ChooseSortFolder()
+        {
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose the downloads folder to keep tidy", ShowNewFolderButton = false, SelectedPath = AutoSort.Folder(S) })
+            {
+                if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                string p = dlg.SelectedPath;
+                string root = Path.GetPathRoot(p) ?? "";
+                if (p.TrimEnd('\\').Length <= root.TrimEnd('\\').Length ||
+                    p.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase) ||
+                    p.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase))
+                {
+                    MessageBox.Show(this, "Choose a downloads folder, not a whole drive or a Windows folder.", AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                S.AutoSortFolder = string.Equals(p.TrimEnd('\\'), (Cleanup.DownloadsFolder ?? "").TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? "" : p;
+                SaveS();
+                OpenPage("autosort");
+            }
+        }
+
+        private void SortNow(List<AutoSort.Item> plan)
+        {
+            if (IsBusy || plan.Count == 0) return;
+            string folder = AutoSort.Folder(S);
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            _pageLoading = true;
+            SetBusyUi(true, true);
+            _status.Text = "Sorting " + Files(plan.Count) + "…";
+            Task.Factory.StartNew(() => AutoSort.Run(folder, plan, token), TaskCreationOptions.LongRunning).ContinueWith(t =>
+            {
+                _pageLoading = false;
+                SetBusyUi(false, false);
+                if (_closeWhenIdle) { Close(); return; }
+                string msg;
+                if (t.IsFaulted) msg = "Could not sort: " + t.Exception.GetBaseException().Message;
+                else if (t.Result == null) msg = "A sort is already running. Try again in a moment.";
+                else
+                {
+                    var r = t.Result;
+                    S.AutoSortLastRun = DateTime.UtcNow.Ticks;
+                    SaveS();
+                    msg = "Sorted " + Files(r.Moved) + " (" + Fmt(r.MovedBytes) + ")." +
+                          (r.InUse > 0 ? " " + Files(r.InUse) + " in use, left for next time." : "") +
+                          (r.Failed > 0 ? " " + r.Failed + " could not be moved: " + r.FirstError : "");
+                }
+                OpenPage("autosort", msg);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        private void UndoSort()
+        {
+            if (IsBusy) return;
+            var ans = MessageBox.Show(this, "Put the files from the last sort back where they were?", AppInfo.Name, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (ans != MessageBoxResult.Yes) return;
+            _pageLoading = true;
+            SetBusyUi(true, true);
+            _status.Text = "Putting files back…";
+            Task.Factory.StartNew(() => AutoSort.Undo(), TaskCreationOptions.LongRunning).ContinueWith(t =>
+            {
+                _pageLoading = false;
+                SetBusyUi(false, false);
+                string msg;
+                if (t.IsFaulted) msg = "Could not undo: " + t.Exception.GetBaseException().Message;
+                else if (t.Result == null) msg = "A sort is running. Try again in a moment.";
+                else
+                {
+                    var r = t.Result;
+                    msg = "Put back " + Files(r.Moved) + "." + (r.InUse + r.Failed > 0 ? " " + Files(r.InUse + r.Failed) + " could not be moved back" + (r.FirstError != null ? ": " + r.FirstError : " (in use).") : "");
+                }
+                OpenPage("autosort", msg);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
         private void RenderTemp()

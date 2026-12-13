@@ -78,8 +78,6 @@ namespace DiskRadar
             _root.Children.Add(_rings);
             _root.Height = 40;
 
-            ToolTipService.SetInitialShowDelay(_root, 450);
-            ToolTipService.SetShowDuration(_root, 20000);
             _root.MouseLeftButtonDown += OnDown;
             _root.MouseMove += OnMove;
             _root.MouseLeftButtonUp += OnUp;
@@ -202,16 +200,7 @@ namespace DiskRadar
             _rings.MarkColor = Color.FromArgb(0xB0, _pal.Text.R, _pal.Text.G, _pal.Text.B);
             _rings.Update();
 
-            var tip = new StringBuilder("Disk Space Radar");
-            if (sys != null)
-                tip.Append("\n" + (others.Count > 0 ? "Right nugget" : "Nugget ring") + "  ·  " + sys.Letter + ": (Windows)  ·  " + Math.Round(sys.UsedPct) + "% used  ·  " + Metrics.Size(sys.Free) + " free of " + Metrics.Size(sys.Total));
-            if (others.Count > 0)
-                tip.Append("\nLeft nugget  ·  " + string.Join(" + ", others.Select(d => d.Letter + ":").ToArray()) + "  ·  " + Math.Round(oPct) + "% used  ·  " + Metrics.Size(oFree) + " free of " + Metrics.Size(oTotal));
-            if (sys != null) tip.Append("\nEach nugget fills from the top (empty) to the bottom dot (full)");
-            tip.Append("\nRAM " + Metrics.Size(m.RamUsed) + " of " + Metrics.Size(m.RamTotal));
-            tip.Append("\n\nClick for details · right-click for options");
-            string tipText = tip.ToString();
-            if (!(_root.ToolTip is string) || (string)_root.ToolTip != tipText) _root.ToolTip = tipText;
+            // No hover tooltip: the mouse passes over the taskbar all the time. Click opens the details panel.
 
             int n = _rings.HasRing ? 1 : 0;
             double h = _root.Height;
