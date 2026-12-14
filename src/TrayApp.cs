@@ -80,6 +80,24 @@ namespace DiskRadar
             _sortTimer.Start();
         }
 
+        /// <summary>Undoes a start that failed halfway, so it can be tried again.</summary>
+        public void Reset()
+        {
+            try { if (_updateTimer != null) _updateTimer.Stop(); } catch { }
+            try { if (_sortTimer != null) _sortTimer.Stop(); } catch { }
+            try { if (_saveTimer != null) _saveTimer.Stop(); } catch { }
+            SystemEvents.UserPreferenceChanged -= OnThemeChanged;
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            try { if (Widget != null) Widget.Close(); } catch { }
+            Widget = null;
+            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
+            _tray = null;
+            try { if (Metrics != null) Metrics.Dispose(); } catch { }
+            Metrics = null;
+        }
+
+        private bool _pipeStarted;
+
         public static TrayApp Current { get; private set; }
         private DispatcherTimer _sortTimer;
 
@@ -357,6 +375,8 @@ namespace DiskRadar
 
         private void StartPipeServer()
         {
+            if (_pipeStarted) return;   // a retried start keeps the first one
+            _pipeStarted = true;
             var t = new Thread(() =>
             {
                 while (true)

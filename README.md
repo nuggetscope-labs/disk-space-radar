@@ -11,6 +11,12 @@
 - **Light:** a single small program. No admin rights, no telemetry, nothing uploaded.
 - **Windows 11 look:** Mica background, follows your light or dark mode.
 
+More free Windows tools: [nuggetscope-labs.github.io](https://nuggetscope-labs.github.io)
+
+## New in 2.1.1
+
+- **Starts reliably with Windows:** on some PCs the app could miss its start at sign-in when the taskbar was not ready yet. It now waits for the taskbar (up to two minutes), tries again if starting fails, and writes a small `startup.log` in `%AppData%\DiskSpaceRadar` to help with any problem.
+
 ## New in 2.1
 
 - **Auto-sort Downloads:** keeps your Downloads folder tidy. New downloads stay where they are for a week (you can choose 1 to 30 days), then move into folders by type: Videos, Images, Audio, Programs, Compressed, Scripts & Misc and Other, with documents going to `Documents\Downloads-Docs`. See exactly what will move before you click **Sort now**, or turn on daily sorting. Nothing is deleted or replaced (a name that is taken becomes `name (2)`), downloads still in progress and files in use are left alone, and **Undo last sort** puts everything back. Daily sorting is off until you turn it on.
